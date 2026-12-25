@@ -1,0 +1,34 @@
+# Dependencias
+node_modules/
+
+# Build del frontend
+dist/
+dist-ssr/
+
+# Build de Rust / Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Sistema / editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Variables de entorno locales
+.env
+.env.local
+
+# Binarios de FFmpeg empaquetados (superan el límite de GitHub; copiarlos en src-tauri/resources/)
+src-tauri/resources/*.exe
+
+# Instaladores generados
+Instaladores/
+*.msi
+*setup.exe
+
+# Salidas temporales de pruebas
+src-tauri/test.txt
+src-tauri/test-output.txt

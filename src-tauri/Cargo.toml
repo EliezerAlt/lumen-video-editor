@@ -1,0 +1,51 @@
+[package]
+name = "clipforge"
+version = "0.1.0"
+description = "ClipForge — editor de video ligero, rápido y multiplataforma (cortes ágiles + exportación 9:16 / 16:9)"
+authors = ["CapCup"]
+edition = "2021"
+rust-version = "1.77.2"
+license = "MIT"
+repository = "https://example.com/capcup/clipforge"
+publish = false
+
+# El binario de escritorio es una cáscara fina sobre esta librería.
+# `staticlib`/`cdylib` permiten reutilizar el core en móvil en el futuro.
+[lib]
+name = "clipforge_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+# --- Escritorio / IPC ---
+tauri = { version = "2.13", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2.9"
+
+# --- Serialización (proyecto .clipforge, comandos IPC, salida de ffprobe) ---
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# --- Errores tipados ---
+thiserror = "2.0"
+
+# --- Runtime asíncrono para lanzar FFmpeg/FFprobe sin bloquear la UI ---
+tokio = { version = "1.55", features = ["process", "io-util", "fs", "rt-multi-thread", "macros", "time"] }
+
+# --- Trait `VideoEngine` compatible con `dyn` (objeto seguro) ---
+async-trait = "0.1"
+
+# --- Identificadores únicos para proyectos, pistas, clips y recursos ---
+uuid = { version = "1.30", features = ["v4", "serde"] }
+
+[features]
+# Necesario para builds de producción (el protocolo propio sirve el frontend embebido).
+# NO eliminar: la CLI de Tauri lo activa al empaquetar.
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
