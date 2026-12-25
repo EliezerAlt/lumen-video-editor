@@ -2,6 +2,15 @@
 
 > **Software propietario — Todos los derechos reservados.** Este repositorio no es de código abierto. Su código fuente, recursos e instaladores son propiedad exclusiva de EliezerAlt; su copia, modificación, redistribución o uso comercial están prohibidos sin autorización previa por escrito (ver [`LICENSE`](LICENSE)).
 
+## Descargar
+
+Instaladores para Windows x64 en **[Releases v1.0.0](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.0)**:
+
+- `Lumen.Video.Editor_1.0.0_x64-setup.exe` (recomendado, NSIS)
+- `Lumen.Video.Editor_1.0.0_x64_en-US.msi` (MSI)
+
+Ambos incluyen FFmpeg y FFprobe; no hace falta instalarlos aparte. El instalador no está firmado: si SmartScreen avisa, elige «Más información» > «Ejecutar de todas formas».
+
 Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen, aplica rotación, espejo, color y fundidos, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio y sin audio) con progreso real y cancelación.
 
 - **Frontend:** React 19 + TypeScript + Vite (tema oscuro propio, sin librería de UI).
