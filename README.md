@@ -1,4 +1,6 @@
-# ClipForge
+# Lumen Video Editor
+
+> **Software propietario — Todos los derechos reservados.** Este repositorio no es de código abierto. Su código fuente, recursos e instaladores son propiedad exclusiva de EliezerAlt; su copia, modificación, redistribución o uso comercial están prohibidos sin autorización previa por escrito (ver [`LICENSE`](LICENSE)).
 
 Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen, aplica rotación, espejo, color y fundidos, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio y sin audio) con progreso real y cancelación.
 

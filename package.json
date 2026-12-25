@@ -3,7 +3,8 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "ClipForge — editor de video ligero estilo CapCut (Tauri v2 + Rust + FFmpeg)",
+  "description": "Lumen Video Editor — editor de video ligero estilo CapCut (Tauri v2 + Rust + FFmpeg)",
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
