@@ -11,6 +11,8 @@ Instaladores para Windows x64 en **[Releases v1.0.1](https://github.com/EliezerA
 
 Ambos incluyen FFmpeg y FFprobe; no hace falta instalarlos aparte. El instalador no está firmado: si SmartScreen avisa, elige «Más información» > «Ejecutar de todas formas».
 
+La app consulta al arrancar la última release de GitHub y, si hay una versión más nueva, muestra un aviso con las notas y un botón para descargar el instalador. Si no hay conexión, la comprobación falla en silencio.
+
 Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen, aplica rotación, espejo, color y fundidos, mezcla la pista de audio del timeline con el audio de los clips, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio, mezcla de pista y sin audio) con progreso real y cancelación.
 
 - **Frontend:** React 19 + TypeScript + Vite (tema oscuro propio, sin librería de UI).
@@ -37,6 +39,7 @@ CapCup pro/
 │   ├── App.tsx                     # Estado de UI, IPC, atajos, toasts, flujo de exportación
 │   ├── api.ts                      # Cliente IPC tipado (invoke, eventos, errores, assetUrl)
 │   ├── types.ts                    # Espejo TypeScript de los modelos Rust
+│   ├── update.ts                   # Comprobación de actualizaciones contra GitHub Releases
 │   ├── utils.ts                    # Tiempo, duración de clips, formato, redondeo
 │   ├── styles.css                  # Tema oscuro completo
 │   ├── vite-env.d.ts
@@ -48,6 +51,7 @@ CapCup pro/
 │       ├── PropertiesPanel.tsx     # Clip, recorte, velocidad, transformar, color, fundidos, audio y resumen de exportación
 │       ├── ExportDialog.tsx        # Diálogo de configuración de exportación (formato, aspecto, códec, fps, calidad, audio)
 │       ├── ExportOverlay.tsx       # Diálogo modal de progreso de exportación con cancelar
+│       ├── UpdateModal.tsx         # Aviso de nueva versión con enlace de descarga
 │       └── Icons.tsx               # Iconos SVG inline
 └── src-tauri/                      # Backend Tauri/Rust
     ├── Cargo.toml

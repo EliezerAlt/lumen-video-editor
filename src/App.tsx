@@ -12,6 +12,8 @@ import ProjectsModal, { type LocalAccount, type SavedProjectMeta } from './compo
 import PropertiesPanel from './components/PropertiesPanel';
 import Timeline from './components/Timeline';
 import TopBar from './components/TopBar';
+import UpdateModal, { type UpdateInfo } from './components/UpdateModal';
+import { checkForUpdate, dismissUpdate } from './update';
 import type {
   AspectRatio,
   ClipPatch,
@@ -71,6 +73,7 @@ export default function App() {
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
   // El cabezal también vive en un ref para leerlo desde callbacks/efectos sin closures obsoletos.
   const playheadRef = useRef(playhead);
@@ -132,6 +135,18 @@ export default function App() {
       disposed = true;
     };
   }, [reportError]);
+
+  // Busca actualizaciones publicadas en GitHub al arrancar (silencioso si no hay red).
+  useEffect(() => {
+    let disposed = false;
+    void (async () => {
+      const info = await checkForUpdate();
+      if (!disposed && info) setUpdateInfo(info);
+    })();
+    return () => {
+      disposed = true;
+    };
+  }, []);
 
   useEffect(() => {
     const onAddText = (event: Event) => {
@@ -933,6 +948,16 @@ export default function App() {
           progress={exportProgress}
           cancelling={cancelling}
           onCancel={() => void cancelExport()}
+        />
+      )}
+
+      {updateInfo && (
+        <UpdateModal
+          update={updateInfo}
+          onClose={() => {
+            dismissUpdate(updateInfo.latestVersion);
+            setUpdateInfo(null);
+          }}
         />
       )}
 
