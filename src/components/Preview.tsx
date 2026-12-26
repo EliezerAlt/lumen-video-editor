@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 
 import { assetUrl } from '../api';
-import type { AspectRatio, Clip, MediaAsset } from '../types';
+import type { AspectRatio, Clip, MediaAsset, PreviewOverlay } from '../types';
 import {
   aspectOption,
   clamp,
+  clipDuration,
   fadeOverlayOpacity,
   formatTime,
+  normalizeRotation,
   previewFilter,
   previewTransform,
 } from '../utils';
@@ -23,11 +25,106 @@ interface PreviewProps {
   seekToken: number;
   totalDuration: number;
   textOverlay?: string | null;
+  /** Videos superpuestos (pista Superposición) activos para dibujar en el cuadro. */
+  overlays?: PreviewOverlay[];
   onClearText?: () => void;
   onTogglePlay: () => void;
   onTimeUpdate: (timelineTime: number) => void;
   onEnded: () => void;
   onAspectChange: (aspect: AspectRatio) => void;
+}
+
+/**
+ * Vista previa de un video superpuesto (picture-in-picture): sigue el cabezal del
+ * timeline, se coloca según `overlay_x`/`overlay_y` (% del cuadro) y se escala
+ * según `overlay_scale` (% del ancho), igual que el filtro `overlay` de FFmpeg.
+ */
+function OverlayPreviewVideo({
+  overlay,
+  playhead,
+  isPlaying,
+}: {
+  overlay: PreviewOverlay;
+  playhead: number;
+  isPlaying: boolean;
+}) {
+  const { clip, asset } = overlay;
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const speed = clip.speed > 0 ? clip.speed : 1;
+  const end = clip.timeline_start + clipDuration(clip);
+  const active = playhead >= clip.timeline_start - 1e-6 && playhead < end + 1e-6;
+  const sourceTime = clamp(
+    clip.trim_start + (playhead - clip.timeline_start) * speed,
+    clip.trim_start,
+    clip.trim_end,
+  );
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !active) return;
+    video.playbackRate = clamp(speed, 0.0625, 16);
+    if (isPlaying) {
+      if (Math.abs(video.currentTime - sourceTime) > 0.35) {
+        try {
+          video.currentTime = sourceTime;
+        } catch {
+          // Sin metadatos todavía.
+        }
+      }
+      const attempt = video.play();
+      if (attempt) attempt.catch(() => undefined);
+    } else {
+      video.pause();
+      if (Number.isFinite(sourceTime) && Math.abs(video.currentTime - sourceTime) > 0.05) {
+        try {
+          video.currentTime = sourceTime;
+        } catch {
+          // Sin metadatos todavía.
+        }
+      }
+    }
+    // `sourceTime` cambia en cada fotograma durante la reproducción; solo se usa
+    // para sincronizar al entrar en reproducción o al buscar con el cabezal.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, isPlaying, clip.id, speed]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !active || isPlaying) return;
+    if (Number.isFinite(sourceTime) && Math.abs(video.currentTime - sourceTime) > 0.05) {
+      try {
+        video.currentTime = sourceTime;
+      } catch {
+        // Sin metadatos todavía.
+      }
+    }
+  }, [active, isPlaying, sourceTime]);
+
+  if (!active) return null;
+  const rotation = normalizeRotation(clip.rotation);
+  const flipX = clip.flip_h ? -1 : 1;
+  const flipY = clip.flip_v ? -1 : 1;
+  return (
+    <video
+      ref={videoRef}
+      className="preview-overlay-video"
+      src={assetUrl(asset.path)}
+      muted
+      playsInline
+      preload="auto"
+      style={{
+        position: 'absolute',
+        left: `${clamp(clip.overlay_x, 0, 100)}%`,
+        top: `${clamp(clip.overlay_y, 0, 100)}%`,
+        width: `${clamp(clip.overlay_scale, 5, 100)}%`,
+        transform: `translate(-50%, -50%) rotate(${rotation}deg) scale(${flipX}, ${flipY})`,
+        filter: previewFilter(clip),
+        borderRadius: 6,
+        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.55)',
+        pointerEvents: 'none',
+      }}
+    />
+  );
 }
 
 /**
@@ -46,6 +143,7 @@ export default function Preview({
   seekToken,
   totalDuration,
   textOverlay,
+  overlays = [],
   onClearText,
   onTogglePlay,
   onTimeUpdate,
@@ -54,6 +152,11 @@ export default function Preview({
 }: PreviewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const audioGraphRef = useRef<{
+    ctx: AudioContext;
+    gain: GainNode;
+    video: HTMLVideoElement;
+  } | null>(null);
   const clipRef = useRef<Clip | null>(clip);
   const playheadRef = useRef(playhead);
   clipRef.current = clip;
@@ -134,21 +237,63 @@ export default function Preview({
     seekToPlayhead(seekToken > 0);
   }, [clip?.id, seekToken, seekToPlayhead]);
 
+  // 1b) Cadena de audio (Web Audio) por clip: permite ganancias > 1 (+20 dB),
+  //     algo imposible con `HTMLMediaElement.volume`, limitado a 0…1.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !clip) return;
+    // Reutiliza el grafo si es el mismo elemento <video> (p. ej. StrictMode vuelve
+    // a ejecutar el efecto); un <video> solo puede conectarse a un AudioContext.
+    const existing = audioGraphRef.current;
+    if (existing && existing.video === video && existing.ctx.state !== 'closed') return;
+    if (existing) {
+      audioGraphRef.current = null;
+      void existing.ctx.close().catch(() => undefined);
+    }
+    try {
+      const Ctor =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (Ctor) {
+        const ctx = new Ctor();
+        const source = ctx.createMediaElementSource(video);
+        const gain = ctx.createGain();
+        source.connect(gain);
+        gain.connect(ctx.destination);
+        audioGraphRef.current = { ctx, gain, video };
+      }
+    } catch {
+      audioGraphRef.current = null;
+    }
+  }, [clip?.id]);
+
   // 2) La vista previa reproduce a la velocidad y volumen del clip.
-  //    (El audio cambia de tono en la vista previa; la exportación usa `atempo`, que lo conserva).
+  //    Volumen: ganancia lineal real (0.1 = -20 dB, 10 = +20 dB) con Web Audio;
+  //    si el navegador no lo admite, se cae al volumen limitado del elemento.
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !clip) return;
     video.playbackRate = clamp(clip.speed, 0.0625, 16);
     video.muted = clip.muted;
-    video.volume = clamp(clip.volume, 0, 1);
-  }, [clip?.id, clip?.speed, clip?.volume, clip?.muted]);
+    const gainValue = Number.isFinite(clip.volume) ? Math.max(0, clip.volume) : 1;
+    const graph = audioGraphRef.current;
+    if (graph) {
+      video.volume = 1;
+      graph.gain.gain.value = gainValue;
+    } else {
+      video.volume = clamp(gainValue, 0, 1);
+    }
+  }, [clip?.id, clip?.speed, clip?.volume, clip?.muted, seekToken]);
 
   // 3) Play / pausa.
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !clip) return;
     if (isPlaying) {
+      const graph = audioGraphRef.current;
+      if (graph && graph.ctx.state === 'suspended') {
+        void graph.ctx.resume().catch(() => undefined);
+      }
       const attempt = video.play();
       if (attempt) {
         attempt.catch((error: unknown) => {
@@ -252,6 +397,16 @@ export default function Preview({
                 onClick={onTogglePlay}
               />
               {isAudio && <div className="preview-audio-badge">Pista de audio</div>}
+              {overlays
+                .filter((overlay) => overlay.clip.id !== clip.id)
+                .map((overlay) => (
+                  <OverlayPreviewVideo
+                    key={overlay.clip.id}
+                    overlay={overlay}
+                    playhead={playhead}
+                    isPlaying={isPlaying}
+                  />
+                ))}
               {textOverlay && (
                 <div
                   className="preview-text-overlay"

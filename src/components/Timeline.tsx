@@ -8,8 +8,18 @@ import {
 } from 'react';
 
 import { assetUrl } from '../api';
-import type { Clip, ClipPatch, MediaAsset, Project, Track, TrackKind } from '../types';
-import { MIN_CLIP_DURATION, clamp, clipDuration, clipEnd, findClip, formatTime, roundMs } from '../utils';
+import type { Clip, ClipPatch, MediaAsset, MediaKind, Project, Track, TrackKind } from '../types';
+import {
+  ASSET_MIME_AUDIO,
+  ASSET_MIME_VIDEO,
+  MIN_CLIP_DURATION,
+  clamp,
+  clipDuration,
+  clipEnd,
+  findClip,
+  formatTime,
+  roundMs,
+} from '../utils';
 import { IconCopy, IconSpeaker, IconSpeakerOff, IconSplit, IconTrash } from './Icons';
 
 interface TimelineProps {
@@ -21,6 +31,13 @@ interface TimelineProps {
   onSeek: (timelineTime: number) => void;
   onPatchClip: (clipId: string, patch: ClipPatch) => void;
   onMoveClip: (clipId: string, targetIndex: number, targetKind: TrackKind) => void;
+  /** Añade un recurso soltado desde el panel de medios. */
+  onAddAsset: (
+    assetId: string,
+    trackKind?: TrackKind,
+    insertIndex?: number,
+    timelineTime?: number,
+  ) => void;
   onSplit: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
@@ -73,6 +90,7 @@ export default function Timeline({
   onSeek,
   onPatchClip,
   onMoveClip,
+  onAddAsset,
   onSplit,
   onDuplicate,
   onDelete,
@@ -103,10 +121,11 @@ export default function Timeline({
 
   const duration = useMemo(
     () =>
-      project.tracks.reduce((longest, track) => {
-        const last = track.clips[track.clips.length - 1];
-        return last ? Math.max(longest, clipEnd(last)) : longest;
-      }, 0),
+      project.tracks.reduce(
+        (longest, track) =>
+          track.clips.reduce((max, clip) => Math.max(max, clipEnd(clip)), longest),
+        0,
+      ),
     [project.tracks],
   );
 
@@ -244,16 +263,43 @@ export default function Timeline({
     else onPatchClip(session.clipId, { trim_end: finalDraft.trimEnd });
   };
 
-  // ----- Arrastrar y soltar (reordenar) -------------------------------------
+  // ----- Arrastrar y soltar (reordenar y añadir desde Medios) ----------------
+
+  const trackAcceptsKind = (track: Track, kind: MediaKind): boolean =>
+    (track.kind === 'video' && kind === 'video') ||
+    (track.kind === 'overlay' && kind === 'video') ||
+    (track.kind === 'audio' && kind === 'audio');
+
+  const draggedAssetKind = (transfer: DataTransfer): MediaKind | null => {
+    const types = Array.from(transfer.types);
+    if (types.includes(ASSET_MIME_VIDEO)) return 'video';
+    if (types.includes(ASSET_MIME_AUDIO)) return 'audio';
+    return null;
+  };
+
+  const timeFromClientX = (clientX: number): number => {
+    const canvas = canvasRef.current;
+    if (!canvas) return 0;
+    const rect = canvas.getBoundingClientRect();
+    return clamp((clientX - rect.left) / pps, 0, Math.max(duration, 0));
+  };
+
+  /** Índice de inserción en pistas secuenciales según el instante soltado. */
+  const insertionIndexAt = (track: Track, time: number): number => {
+    if (track.kind === 'overlay') return track.clips.length;
+    const index = track.clips.findIndex((clip) => time < clipEnd(clip) - 0.02);
+    return index === -1 ? track.clips.length : index;
+  };
+
+  const snapTime = (time: number): number =>
+    snapEnabled ? Math.round(time * 10) / 10 : roundMs(time);
 
   const canDropOn = (track: Track, clipId: string | null): boolean => {
     if (!clipId) return false;
     const clip = findClip(project, clipId);
     const kind = clip ? assets.get(clip.asset_id)?.kind : undefined;
     if (!kind) return false;
-    return (
-      (track.kind === 'video' && kind === 'video') || (track.kind === 'audio' && kind === 'audio')
-    );
+    return trackAcceptsKind(track, kind);
   };
 
   const handleDragStart = (event: DragEvent<HTMLDivElement>, clip: Clip) => {
@@ -273,6 +319,40 @@ export default function Timeline({
     setDropTarget(null);
   };
 
+  /** ¿El evento de arrastre trae un recurso desde Medios? */
+  const handleAssetDragOver = (event: DragEvent<HTMLDivElement>, track: Track): boolean => {
+    if (draggingClipRef.current || exporting || track.locked) return false;
+    const kind = draggedAssetKind(event.dataTransfer);
+    if (!kind || !trackAcceptsKind(track, kind)) return false;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    const time = timeFromClientX(event.clientX);
+    const index = insertionIndexAt(track, time);
+    if (!dropTarget || dropTarget.trackKind !== track.kind || dropTarget.index !== index) {
+      setDropTarget({ trackKind: track.kind, index });
+    }
+    return true;
+  };
+
+  const handleAssetDrop = (event: DragEvent<HTMLDivElement>, track: Track): boolean => {
+    if (draggingClipRef.current || exporting || track.locked) return false;
+    const kind = draggedAssetKind(event.dataTransfer);
+    if (!kind || !trackAcceptsKind(track, kind)) return false;
+    const mime = kind === 'video' ? ASSET_MIME_VIDEO : ASSET_MIME_AUDIO;
+    const assetId = event.dataTransfer.getData(mime);
+    event.preventDefault();
+    event.stopPropagation();
+    setDropTarget(null);
+    if (!assetId) return true;
+    const time = timeFromClientX(event.clientX);
+    if (track.kind === 'overlay') {
+      onAddAsset(assetId, 'overlay', undefined, snapTime(time));
+    } else {
+      onAddAsset(assetId, track.kind, insertionIndexAt(track, time), undefined);
+    }
+    return true;
+  };
+
   const allowDrop = (event: DragEvent<HTMLDivElement>, track: Track, index: number) => {
     const clipId = draggingClipRef.current;
     if (!clipId || !canDropOn(track, clipId) || track.locked || exporting) return;
@@ -285,6 +365,10 @@ export default function Timeline({
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>, track: Track, index: number) => {
+    if (!draggingClipRef.current && draggedAssetKind(event.dataTransfer)) {
+      handleAssetDrop(event, track);
+      return;
+    }
     const clipId = draggingClipRef.current ?? event.dataTransfer.getData('text/plain');
     event.preventDefault();
     event.stopPropagation();
@@ -364,8 +448,8 @@ export default function Timeline({
 
         <div className="toolbar-sep" />
         <span className="timeline-hint">
-          Clic en el timeline para mover · arrastra bordes para recortar · arrastra clip para
-          reordenar
+          Clic para mover el cabezal · arrastra bordes para recortar · arrastra clips para
+          reordenar · arrastra videos o audios desde Medios al timeline
         </span>
 
         <div className="spacer" />
@@ -425,7 +509,13 @@ export default function Timeline({
             <div key={track.id} className={`track-label ${track.kind}`}>
               <span className="track-dot" />
               <div className="track-label-text">
-                <strong>{track.kind === 'video' ? 'Video' : 'Audio'}</strong>
+                <strong>
+                  {track.kind === 'video'
+                    ? 'Video'
+                    : track.kind === 'overlay'
+                      ? 'Superposición'
+                      : 'Audio'}
+                </strong>
                 <span>
                   {track.clips.length} {track.clips.length === 1 ? 'clip' : 'clips'}
                 </span>
@@ -455,6 +545,10 @@ export default function Timeline({
         <div
           ref={scrollRef}
           className="timeline-scroll"
+          onDragLeave={(event) => {
+            const next = event.relatedTarget as Node | null;
+            if (!next || !event.currentTarget.contains(next)) setDropTarget(null);
+          }}
           onWheel={(e) => {
             if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && scrollRef.current) {
               scrollRef.current.scrollLeft += e.deltaY;
@@ -487,15 +581,37 @@ export default function Timeline({
               return (
                 <div
                   key={track.id}
-                  className={`track-row ${track.kind} ${dropAtEnd ? 'drop-end' : ''}`}
-                  onDragOver={(event) => allowDrop(event, track, track.clips.length)}
-                  onDrop={(event) => handleDrop(event, track, track.clips.length)}
+                  className={[
+                    'track-row',
+                    track.kind,
+                    dropAtEnd ? 'drop-end' : '',
+                    dropTarget !== null &&
+                    dropTarget.trackKind === track.kind &&
+                    draggingClipId === null &&
+                    !dropAtEnd
+                      ? 'drag-over'
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  onDragOver={(event) => {
+                    if (!handleAssetDragOver(event, track)) {
+                      allowDrop(event, track, track.clips.length);
+                    }
+                  }}
+                  onDrop={(event) => {
+                    if (!handleAssetDrop(event, track)) {
+                      handleDrop(event, track, track.clips.length);
+                    }
+                  }}
                 >
                   {track.clips.length === 0 && (
                     <div className="track-empty">
                       {track.kind === 'video'
-                        ? 'Añade un video desde el panel de medios'
-                        : 'Añade música o efectos'}
+                        ? 'Arrastra un video aquí o pulsa «+» en Medios'
+                        : track.kind === 'overlay'
+                          ? 'Arrastra un video aquí para superponerlo (PiP)'
+                          : 'Arrastra música o efectos aquí'}
                     </div>
                   )}
 

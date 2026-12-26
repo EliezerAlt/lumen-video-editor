@@ -67,6 +67,8 @@ pub async fn open_project(state: State<'_, AppState>, path: String) -> Result<Pr
     }
 
     // El orden de los clips manda: se recalculan las posiciones antes de validar.
+    // Los proyectos de versiones anteriores no tenían pista de superposición.
+    project.ensure_overlay_track();
     project.recompute_timeline();
     project.validate().map_err(AppError::InvalidProject)?;
 

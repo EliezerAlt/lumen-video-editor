@@ -20,6 +20,7 @@ import type {
   EngineStatus,
   ExportProgress,
   ExportSettings,
+  PreviewOverlay,
   Project,
   TrackKind,
 } from './types';
@@ -245,11 +246,16 @@ export default function App() {
   );
 
   const addAssetToTimeline = useCallback(
-    async (assetId: string) => {
+    async (
+      assetId: string,
+      trackKind?: TrackKind,
+      insertIndex?: number,
+      timelineTime?: number,
+    ) => {
       if (!project) return;
       const before = new Set(project.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
       try {
-        const next = await api.addClipToTimeline(assetId);
+        const next = await api.addClipToTimeline(assetId, trackKind, insertIndex, timelineTime);
         let newClipId: string | null = null;
         for (const track of next.tracks) {
           for (const clip of track.clips) {
@@ -414,6 +420,30 @@ export default function App() {
     () => project?.tracks.find((track) => track.kind === 'video')?.clips.length ?? 0,
     [project],
   );
+
+  /** Pista a la que pertenece el clip seleccionado (para los ajustes de superposición). */
+  const selectedTrackKind = useMemo<TrackKind | null>(() => {
+    if (!project || !selectedClipId) return null;
+    for (const track of project.tracks) {
+      if (track.clips.some((clip) => clip.id === selectedClipId)) return track.kind;
+    }
+    return null;
+  }, [project, selectedClipId]);
+
+  /** Superposiciones activas (pista Superposición) que se dibujan encima en la vista previa. */
+  const previewOverlays = useMemo(() => {
+    if (!project) return [];
+    const result: PreviewOverlay[] = [];
+    for (const track of project.tracks) {
+      if (track.kind !== 'overlay' || track.muted) continue;
+      for (const clip of track.clips) {
+        if (clip.muted) continue;
+        const asset = project.assets.find((item) => item.id === clip.asset_id);
+        if (asset) result.push({ clip, asset });
+      }
+    }
+    return result;
+  }, [project]);
 
   /** Abre la ventana de configuración de exportación (formato, calidad, fps, audio…). */
   const openExportDialog = useCallback(() => {
@@ -846,33 +876,39 @@ export default function App() {
               seekToken={seekToken}
               totalDuration={totalDuration}
               textOverlay={textOverlay?.text ?? null}
+              overlays={previewOverlays}
               onClearText={() => setTextOverlay(null)}
               onTogglePlay={togglePlay}
               onTimeUpdate={handleTimeUpdate}
               onEnded={handleEnded}
               onAspectChange={(aspect) => void changeAspect(aspect)}
             />
-            <Timeline
-              project={project}
-              selectedClipId={selectedClipId}
-              playhead={playhead}
-              exporting={exporting}
-              onSelectClip={selectClip}
-              onSeek={seekTo}
-              onPatchClip={(clipId, patch) => {
-                void patchClip(clipId, patch);
-              }}
-              onMoveClip={(clipId, index, kind) => void moveClip(clipId, index, kind)}
-              onSplit={() => void splitAtPlayhead()}
-              onDuplicate={() => void duplicateSelectedClip()}
-              onDelete={() => void deleteSelectedClip()}
-            />
           </div>
+
+          <Timeline
+            project={project}
+            selectedClipId={selectedClipId}
+            playhead={playhead}
+            exporting={exporting}
+            onSelectClip={selectClip}
+            onSeek={seekTo}
+            onPatchClip={(clipId, patch) => {
+              void patchClip(clipId, patch);
+            }}
+            onMoveClip={(clipId, index, kind) => void moveClip(clipId, index, kind)}
+            onAddAsset={(assetId, trackKind, insertIndex, timelineTime) => {
+              void addAssetToTimeline(assetId, trackKind, insertIndex, timelineTime);
+            }}
+            onSplit={() => void splitAtPlayhead()}
+            onDuplicate={() => void duplicateSelectedClip()}
+            onDelete={() => void deleteSelectedClip()}
+          />
 
           <PropertiesPanel
             project={project}
             clip={selectedClip}
             asset={selectedAsset}
+            trackKind={selectedTrackKind}
             busy={exporting}
             onPatchClip={patchClip}
             onDuplicate={() => void duplicateSelectedClip()}

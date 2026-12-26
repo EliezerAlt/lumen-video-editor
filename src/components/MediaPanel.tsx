@@ -2,7 +2,11 @@ import { useState } from 'react';
 
 import { assetUrl } from '../api';
 import type { Clip, ClipPatch, MediaAsset } from '../types';
-import { formatTime } from '../utils';
+import {
+  ASSET_MIME_AUDIO,
+  ASSET_MIME_VIDEO,
+  formatTime,
+} from '../utils';
 import { IconClose, IconFilm, IconMusic, IconPlus, IconUpload } from './Icons';
 
 interface MediaPanelProps {
@@ -163,7 +167,9 @@ export default function MediaPanel({
             <IconUpload />
             {importing ? 'Importando…' : 'Importar video o audio'}
           </button>
-          <p className="panel-hint">MP4, MOV, MKV, WEBM · MP3, WAV, M4A…</p>
+          <p className="panel-hint">
+            MP4, MOV, MKV, WEBM · MP3, WAV, M4A… · Arrastra una tarjeta al timeline o pulsa «+».
+          </p>
 
           <div className="asset-list">
             {shownAssets.length === 0 ? (
@@ -180,7 +186,21 @@ export default function MediaPanel({
               shownAssets.map((asset) => {
                 const fps = asset.fps > 0 ? asset.fps.toFixed(Number.isInteger(asset.fps) ? 0 : 2) : '';
                 return (
-                  <article className="asset-card" key={asset.id}>
+                  <article
+                    className="asset-card"
+                    key={asset.id}
+                    draggable={!busy}
+                    title="Arrastra al timeline o pulsa «+» para añadirlo"
+                    onDragStart={(event) => {
+                      if (busy) {
+                        event.preventDefault();
+                        return;
+                      }
+                      const mime = asset.kind === 'video' ? ASSET_MIME_VIDEO : ASSET_MIME_AUDIO;
+                      event.dataTransfer.setData(mime, asset.id);
+                      event.dataTransfer.effectAllowed = 'copy';
+                    }}
+                  >
                     <div className="asset-thumb">
                       {asset.thumbnail_path ? (
                         <img

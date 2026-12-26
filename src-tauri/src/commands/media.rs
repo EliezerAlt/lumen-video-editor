@@ -173,16 +173,24 @@ pub async fn import_media(
 // Edición del timeline
 // ---------------------------------------------------------------------------
 
-/// Añade un recurso al final de su pista (video → pista de video, audio → pista de audio).
+/// Añade un recurso al timeline.
+///
+/// - `track_kind`: pista destino (`video`, `overlay` o `audio`); si se omite, los
+///   videos van a la pista de video y los audios a la de audio.
+/// - `insert_index`: posición dentro de la pista (al final si se omite).
+/// - `timeline_time`: instante del timeline donde colocar el clip; en la pista de
+///   superposición fija su inicio (`overlay_start`).
 #[tauri::command]
 pub fn add_clip_to_timeline(
     state: State<'_, AppState>,
     asset_id: String,
     track_kind: Option<TrackKind>,
+    insert_index: Option<usize>,
+    timeline_time: Option<f64>,
 ) -> Result<Project> {
     state.mutate(|project| {
         project
-            .add_clip_from_asset(&asset_id, track_kind)
+            .add_clip_from_asset_at(&asset_id, track_kind, insert_index, timeline_time)
             .map_err(AppError::InvalidProject)?;
         Ok(())
     })?;

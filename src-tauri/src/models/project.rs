@@ -27,8 +27,14 @@ pub const MIN_CLIP_DURATION: f64 = 0.05;
 pub const MIN_SPEED: f64 = 0.1;
 /// Velocidad máxima admitida (time-lapse 10x).
 pub const MAX_SPEED: f64 = 10.0;
-/// Ganancia máxima de volumen (2.0 = +6 dB).
-pub const MAX_VOLUME: f64 = 2.0;
+/// Ganancia máxima de volumen (10.0 = +20 dB).
+pub const MAX_VOLUME: f64 = 10.0;
+/// Ganancia mínima de volumen editable desde la interfaz (0.1 = -20 dB).
+pub const MIN_VOLUME: f64 = 0.1;
+/// Escala mínima de una superposición (porcentaje del ancho del cuadro).
+pub const MIN_OVERLAY_SCALE: f64 = 5.0;
+/// Escala máxima de una superposición (porcentaje del ancho del cuadro).
+pub const MAX_OVERLAY_SCALE: f64 = 100.0;
 /// Brillo máximo del filtro de color (rango `-1.0..=1.0`; 0 = sin cambio).
 pub const MAX_BRIGHTNESS: f64 = 1.0;
 /// Contraste máximo del filtro de color (1.0 = sin cambio).
@@ -246,22 +252,32 @@ impl TextOverlay {
 #[serde(rename_all = "snake_case")]
 pub enum TrackKind {
     Video,
+    /// Videos superpuestos (picture-in-picture) sobre el video principal.
+    Overlay,
     Audio,
 }
 
 impl TrackKind {
-    /// Una pista de video solo admite recursos de video; una de audio, audio.
+    /// Una pista de video o superposición solo admite videos; una de audio, audio.
     pub fn accepts(self, asset_kind: MediaKind) -> bool {
         matches!(
             (self, asset_kind),
-            (Self::Video, MediaKind::Video) | (Self::Audio, MediaKind::Audio)
+            (Self::Video, MediaKind::Video)
+                | (Self::Overlay, MediaKind::Video)
+                | (Self::Audio, MediaKind::Audio)
         )
+    }
+
+    /// `true` si la pista aporta imagen a la composición.
+    pub fn is_visual(self) -> bool {
+        matches!(self, Self::Video | Self::Overlay)
     }
 
     /// Nombre por defecto de la pista.
     pub const fn default_name(self) -> &'static str {
         match self {
             Self::Video => "Video principal",
+            Self::Overlay => "Superposición",
             Self::Audio => "Audio",
         }
     }
@@ -287,7 +303,7 @@ pub struct Clip {
     /// Multiplicador de velocidad: 0.5 = mitad de velocidad, 2.0 = doble.
     #[serde(default = "default_speed")]
     pub speed: f64,
-    /// Ganancia lineal de volumen: 0.0 = silencio, 1.0 = original, 2.0 = +6 dB.
+    /// Ganancia lineal de volumen: 0.0 = silencio, 1.0 = original, 10.0 = +20 dB.
     #[serde(default = "default_volume")]
     pub volume: f64,
     /// Silencia el clip por completo sin perder el valor de `volume`.
@@ -317,6 +333,31 @@ pub struct Clip {
     /// Fundido de salida a negro (segundos del timeline).
     #[serde(default)]
     pub fade_out: f64,
+    /// Instante del timeline (s) donde empieza el clip en una pista de superposición.
+    /// En las pistas de video/audio la posición se deriva del orden (`timeline_start`).
+    #[serde(default)]
+    pub overlay_start: f64,
+    /// Centro horizontal de la superposición en porcentaje del cuadro (`0..=100`).
+    #[serde(default = "default_overlay_x")]
+    pub overlay_x: f64,
+    /// Centro vertical de la superposición en porcentaje del cuadro (`0..=100`).
+    #[serde(default = "default_overlay_y")]
+    pub overlay_y: f64,
+    /// Ancho de la superposición en porcentaje del ancho del cuadro (`5..=100`).
+    #[serde(default = "default_overlay_scale")]
+    pub overlay_scale: f64,
+}
+
+fn default_overlay_x() -> f64 {
+    75.0
+}
+
+fn default_overlay_y() -> f64 {
+    75.0
+}
+
+fn default_overlay_scale() -> f64 {
+    30.0
 }
 
 fn default_speed() -> f64 {
@@ -362,6 +403,10 @@ impl Clip {
             saturation: 1.0,
             fade_in: 0.0,
             fade_out: 0.0,
+            overlay_start: 0.0,
+            overlay_x: default_overlay_x(),
+            overlay_y: default_overlay_y(),
+            overlay_scale: default_overlay_scale(),
         }
     }
 
@@ -468,25 +513,66 @@ impl Clip {
                 "la duración del clip es menor al mínimo de {MIN_CLIP_DURATION}s"
             ));
         }
-        if !self.speed.is_finite() || self.speed < MIN_SPEED - CLIP_EPSILON || self.speed > MAX_SPEED + CLIP_EPSILON {
-            return Err(format!("velocidad fuera de rango ({MIN_SPEED}x–{MAX_SPEED}x)"));
+        if !self.speed.is_finite()
+            || self.speed < MIN_SPEED - CLIP_EPSILON
+            || self.speed > MAX_SPEED + CLIP_EPSILON
+        {
+            return Err(format!(
+                "velocidad fuera de rango ({MIN_SPEED}x–{MAX_SPEED}x)"
+            ));
         }
-        if !self.volume.is_finite() || self.volume < 0.0 || self.volume > MAX_VOLUME + CLIP_EPSILON {
+        if !self.volume.is_finite() || self.volume < 0.0 || self.volume > MAX_VOLUME + CLIP_EPSILON
+        {
             return Err(format!("volumen fuera de rango (0.0–{MAX_VOLUME})"));
+        }
+        if !self.overlay_start.is_finite() || self.overlay_start < -CLIP_EPSILON {
+            return Err("overlay_start no puede ser negativo".into());
+        }
+        if !self.overlay_x.is_finite()
+            || self.overlay_x < -CLIP_EPSILON
+            || self.overlay_x > 100.0 + CLIP_EPSILON
+        {
+            return Err("overlay_x fuera de rango (0–100)".into());
+        }
+        if !self.overlay_y.is_finite()
+            || self.overlay_y < -CLIP_EPSILON
+            || self.overlay_y > 100.0 + CLIP_EPSILON
+        {
+            return Err("overlay_y fuera de rango (0–100)".into());
+        }
+        if !self.overlay_scale.is_finite()
+            || self.overlay_scale < MIN_OVERLAY_SCALE - CLIP_EPSILON
+            || self.overlay_scale > MAX_OVERLAY_SCALE + CLIP_EPSILON
+        {
+            return Err(format!(
+                "overlay_scale fuera de rango ({MIN_OVERLAY_SCALE}–{MAX_OVERLAY_SCALE})"
+            ));
         }
         if !matches!(self.rotation, 0 | 90 | 180 | 270) {
             return Err(format!("rotación no válida ({}°)", self.rotation));
         }
         if !self.brightness.is_finite() || self.brightness.abs() > MAX_BRIGHTNESS + CLIP_EPSILON {
-            return Err(format!("brillo fuera de rango (-{MAX_BRIGHTNESS}–{MAX_BRIGHTNESS})"));
+            return Err(format!(
+                "brillo fuera de rango (-{MAX_BRIGHTNESS}–{MAX_BRIGHTNESS})"
+            ));
         }
-        if !self.contrast.is_finite() || self.contrast < -CLIP_EPSILON || self.contrast > MAX_CONTRAST + CLIP_EPSILON {
+        if !self.contrast.is_finite()
+            || self.contrast < -CLIP_EPSILON
+            || self.contrast > MAX_CONTRAST + CLIP_EPSILON
+        {
             return Err(format!("contraste fuera de rango (0.0–{MAX_CONTRAST})"));
         }
-        if !self.saturation.is_finite() || self.saturation < -CLIP_EPSILON || self.saturation > MAX_SATURATION + CLIP_EPSILON {
+        if !self.saturation.is_finite()
+            || self.saturation < -CLIP_EPSILON
+            || self.saturation > MAX_SATURATION + CLIP_EPSILON
+        {
             return Err(format!("saturación fuera de rango (0.0–{MAX_SATURATION})"));
         }
-        if !self.fade_in.is_finite() || !self.fade_out.is_finite() || self.fade_in < 0.0 || self.fade_out < 0.0 {
+        if !self.fade_in.is_finite()
+            || !self.fade_out.is_finite()
+            || self.fade_in < 0.0
+            || self.fade_out < 0.0
+        {
             return Err("los fundidos deben ser números positivos".into());
         }
         if self.fade_in + self.fade_out > self.timeline_duration() + CLIP_EPSILON {
@@ -518,6 +604,10 @@ pub struct ClipPatch {
     pub saturation: Option<f64>,
     pub fade_in: Option<f64>,
     pub fade_out: Option<f64>,
+    pub overlay_start: Option<f64>,
+    pub overlay_x: Option<f64>,
+    pub overlay_y: Option<f64>,
+    pub overlay_scale: Option<f64>,
 }
 
 /// Pista del timeline: una secuencia ordenada de clips sin huecos.
@@ -549,8 +639,17 @@ impl Track {
         }
     }
 
-    /// Recalcula `timeline_start` de cada clip según su orden y duración efectiva.
+    /// Recalcula `timeline_start` de cada clip.
+    ///
+    /// - Pistas de video/audio: secuencia contigua según orden y duración efectiva.
+    /// - Pista de superposición: cada clip se coloca libremente en `overlay_start`.
     pub fn recompute(&mut self) {
+        if self.kind == TrackKind::Overlay {
+            for clip in &mut self.clips {
+                clip.timeline_start = round_ms(clip.overlay_start.max(0.0));
+            }
+            return;
+        }
         let mut cursor = 0.0;
         for clip in &mut self.clips {
             clip.timeline_start = round_ms(cursor);
@@ -558,14 +657,19 @@ impl Track {
         }
     }
 
-    /// Duración total de la pista (fin del último clip).
+    /// Duración total de la pista (fin del clip más lejano).
     pub fn duration(&self) -> f64 {
-        self.clips.last().map(Clip::timeline_end).unwrap_or(0.0)
+        self.clips
+            .iter()
+            .map(Clip::timeline_end)
+            .fold(0.0, f64::max)
     }
 
     /// Busca el clip que ocupa un instante del timeline.
     pub fn clip_at(&self, timeline_time: f64) -> Option<&Clip> {
-        self.clips.iter().find(|c| c.contains_timeline_time(timeline_time))
+        self.clips
+            .iter()
+            .find(|c| c.contains_timeline_time(timeline_time))
     }
 
     /// Posición `(pista, clip)` de un clip por id.
@@ -731,7 +835,10 @@ impl ExportSettings {
             return Err(format!("CRF fuera de rango (0–51): {}", self.crf));
         }
         if !X264_PRESETS.contains(&self.preset.as_str()) {
-            return Err(format!("preset de codificación no válido: '{}'", self.preset));
+            return Err(format!(
+                "preset de codificación no válido: '{}'",
+                self.preset
+            ));
         }
         if !AUDIO_BITRATES.contains(&self.audio_bitrate) {
             return Err(format!(
@@ -763,7 +870,11 @@ pub struct ExportSettingsPatch {
 // ---------------------------------------------------------------------------
 
 fn default_tracks() -> Vec<Track> {
-    vec![Track::new(TrackKind::Video), Track::new(TrackKind::Audio)]
+    vec![
+        Track::new(TrackKind::Video),
+        Track::new(TrackKind::Overlay),
+        Track::new(TrackKind::Audio),
+    ]
 }
 
 /// Documento raíz del proyecto ClipForge.
@@ -877,15 +988,29 @@ impl Project {
     }
 
     /// Devuelve el índice de la pista del tipo indicado, creándola si no existe.
+    /// La pista de superposición se inserta justo después de la de video.
     fn ensure_track(&mut self, kind: TrackKind) -> usize {
         match self.track_for_kind(kind) {
             Some(index) => index,
             None => {
-                let index = self.tracks.len();
-                self.tracks.push(Track::new(kind));
+                let index = match kind {
+                    TrackKind::Overlay => self
+                        .track_for_kind(TrackKind::Video)
+                        .map(|video| video + 1)
+                        .unwrap_or(self.tracks.len()),
+                    _ => self.tracks.len(),
+                }
+                .min(self.tracks.len());
+                self.tracks.insert(index, Track::new(kind));
                 index
             }
         }
+    }
+
+    /// Garantiza que el proyecto tenga pista de superposición (para archivos de
+    /// versiones anteriores que solo traían las pistas de video y audio).
+    pub fn ensure_overlay_track(&mut self) {
+        self.ensure_track(TrackKind::Overlay);
     }
 
     /// Recalcula `timeline_start` en todas las pistas.
@@ -907,12 +1032,17 @@ impl Project {
         self.tracks
             .iter()
             .enumerate()
-            .find_map(|(track_index, track)| track.position_of(clip_id).map(|clip_index| (track_index, clip_index)))
+            .find_map(|(track_index, track)| {
+                track
+                    .position_of(clip_id)
+                    .map(|clip_index| (track_index, clip_index))
+            })
     }
 
     /// Busca un clip por id en cualquier pista.
     pub fn find_clip(&self, clip_id: &str) -> Option<&Clip> {
-        self.locate_clip(clip_id).map(|(t, c)| &self.tracks[t].clips[c])
+        self.locate_clip(clip_id)
+            .map(|(t, c)| &self.tracks[t].clips[c])
     }
 
     /// Busca el clip que ocupa un instante del timeline, priorizando la pista de video.
@@ -931,6 +1061,22 @@ impl Project {
         &mut self,
         asset_id: &str,
         track_kind: Option<TrackKind>,
+    ) -> Result<Clip, String> {
+        self.add_clip_from_asset_at(asset_id, track_kind, None, None)
+    }
+
+    /// Añade un clip indicando opcionalmente dónde colocarlo.
+    ///
+    /// - `insert_index`: posición dentro de la pista (0 = inicio; al final si se omite).
+    ///   En pistas secuenciales (video/audio) desplaza los clips posteriores.
+    /// - `timeline_time`: instante del timeline donde colocar el clip; en la pista
+    ///   de superposición fija `overlay_start` (si se omite, al principio).
+    pub fn add_clip_from_asset_at(
+        &mut self,
+        asset_id: &str,
+        track_kind: Option<TrackKind>,
+        insert_index: Option<usize>,
+        timeline_time: Option<f64>,
     ) -> Result<Clip, String> {
         let asset = self
             .asset(asset_id)
@@ -954,16 +1100,25 @@ impl Project {
             ));
         }
         let track_index = self.ensure_track(target_kind);
-        let inserted = {
+        let clip = {
             let track = &mut self.tracks[track_index];
             if track.locked {
                 return Err(format!("La pista '{}' está bloqueada.", track.name));
             }
-            track.clips.push(Clip::new(&asset));
+            let mut clip = Clip::new(&asset);
+            if target_kind == TrackKind::Overlay {
+                let start = timeline_time
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(0.0);
+                clip.overlay_start = round_ms(start.max(0.0));
+            }
+            let position = insert_index
+                .unwrap_or(track.clips.len())
+                .min(track.clips.len());
+            track.clips.insert(position, clip);
             track.recompute();
-            track.clips.last().cloned()
+            track.clips[position].clone()
         };
-        let clip = inserted.ok_or_else(|| "No se pudo insertar el clip.".to_string())?;
         self.touch();
         Ok(clip)
     }
@@ -989,7 +1144,8 @@ impl Project {
     ///
     /// - `trim_start` se limita a `[0, duración - MIN_CLIP_DURATION]`.
     /// - `trim_end` se limita a `[trim_start + MIN_CLIP_DURATION, duración]`.
-    /// - `speed` se limita a `[MIN_SPEED, MAX_SPEED]` y `volume` a `[0, MAX_VOLUME]`.
+    /// - `speed` se limita a `[MIN_SPEED, MAX_SPEED]` y `volume` a `[0, MAX_VOLUME]`
+    ///   (0.0–10.0, equivalente a silencio…+20 dB).
     pub fn update_clip(&mut self, clip_id: &str, patch: ClipPatch) -> Result<Clip, String> {
         let (track_index, clip_index) = self
             .locate_clip(clip_id)
@@ -1078,6 +1234,31 @@ impl Project {
             }
             next.fade_out = fade_out;
         }
+        if let Some(overlay_start) = patch.overlay_start {
+            if !overlay_start.is_finite() {
+                return Err("El inicio de la superposición debe ser un número válido.".into());
+            }
+            next.overlay_start = round_ms(overlay_start.max(0.0));
+        }
+        if let Some(overlay_x) = patch.overlay_x {
+            if !overlay_x.is_finite() {
+                return Err("La posición horizontal de la superposición no es válida.".into());
+            }
+            next.overlay_x = (overlay_x.clamp(0.0, 100.0) * 10.0).round() / 10.0;
+        }
+        if let Some(overlay_y) = patch.overlay_y {
+            if !overlay_y.is_finite() {
+                return Err("La posición vertical de la superposición no es válida.".into());
+            }
+            next.overlay_y = (overlay_y.clamp(0.0, 100.0) * 10.0).round() / 10.0;
+        }
+        if let Some(overlay_scale) = patch.overlay_scale {
+            if !overlay_scale.is_finite() {
+                return Err("El tamaño de la superposición no es válido.".into());
+            }
+            next.overlay_scale =
+                (overlay_scale.clamp(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE) * 10.0).round() / 10.0;
+        }
 
         let requested_start = patch.trim_start.unwrap_or(next.trim_start);
         let requested_end = patch.trim_end.unwrap_or(next.trim_end);
@@ -1099,10 +1280,10 @@ impl Project {
         // La duración efectiva pudo cambiar (recorte o velocidad): los fundidos se reajustan.
         next.clamp_fades();
 
-        self.tracks[track_index].clips[clip_index] = next.clone();
+        self.tracks[track_index].clips[clip_index] = next;
         self.tracks[track_index].recompute();
         self.touch();
-        Ok(next)
+        Ok(self.tracks[track_index].clips[clip_index].clone())
     }
 
     /// Divide un clip en el instante `timeline_time` (segundos absolutos del timeline).
@@ -1110,7 +1291,11 @@ impl Project {
     /// El clip original conserva su id y se queda con la primera mitad; la segunda
     /// mitad es un clip nuevo insertado justo después, con la misma velocidad y volumen.
     /// Devuelve `(mitad_izquierda, mitad_derecha)`.
-    pub fn split_clip(&mut self, clip_id: &str, timeline_time: f64) -> Result<(Clip, Clip), String> {
+    pub fn split_clip(
+        &mut self,
+        clip_id: &str,
+        timeline_time: f64,
+    ) -> Result<(Clip, Clip), String> {
         if !timeline_time.is_finite() {
             return Err("El instante de corte no es válido.".into());
         }
@@ -1129,7 +1314,9 @@ impl Project {
         let timeline_duration = clip.timeline_duration();
         let min_local = MIN_CLIP_DURATION / clip.safe_speed();
 
-        if local <= min_local - CLIP_EPSILON || local >= timeline_duration - min_local + CLIP_EPSILON {
+        if local <= min_local - CLIP_EPSILON
+            || local >= timeline_duration - min_local + CLIP_EPSILON
+        {
             return Err(
                 "El cabezal debe estar dentro del clip, a una distancia mínima de 0,05 s de sus bordes."
                     .into(),
@@ -1148,13 +1335,16 @@ impl Project {
         right.id = new_id();
         right.trim_start = source_split;
         right.fade_in = 0.0;
+        // En la pista de superposición la segunda mitad empieza en el punto de corte.
+        right.overlay_start = round_ms(timeline_time.max(0.0));
         right.clamp_fades();
 
-        if left.validate_against(
-            self.asset(&left.asset_id)
-                .ok_or_else(|| "El clip referencia un recurso inexistente.".to_string())?,
-        )
-        .is_err()
+        if left
+            .validate_against(
+                self.asset(&left.asset_id)
+                    .ok_or_else(|| "El clip referencia un recurso inexistente.".to_string())?,
+            )
+            .is_err()
             || right
                 .validate_against(
                     self.asset(&right.asset_id)
@@ -1166,7 +1356,9 @@ impl Project {
         }
 
         self.tracks[track_index].clips[clip_index] = left.clone();
-        self.tracks[track_index].clips.insert(clip_index + 1, right.clone());
+        self.tracks[track_index]
+            .clips
+            .insert(clip_index + 1, right.clone());
         self.tracks[track_index].recompute();
         self.touch();
 
@@ -1197,11 +1389,13 @@ impl Project {
             .validate_against(asset)
             .map_err(|reason| format!("No se pudo duplicar el clip: {reason}"))?;
 
-        let mut copy = original;
+        let mut copy = original.clone();
         copy.id = new_id();
-        self.tracks[track_index]
-            .clips
-            .insert(clip_index + 1, copy);
+        // En superposiciones la copia se coloca justo después de la original.
+        if self.tracks[track_index].kind == TrackKind::Overlay {
+            copy.overlay_start = round_ms(original.timeline_end());
+        }
+        self.tracks[track_index].clips.insert(clip_index + 1, copy);
         self.tracks[track_index].recompute();
         self.touch();
         Ok(self.tracks[track_index].clips[clip_index + 1].clone())
@@ -1229,12 +1423,15 @@ impl Project {
             ));
         }
 
-        let asset_id = self.tracks[source_track].clips[source_index].asset_id.clone();
+        let asset_id = self.tracks[source_track].clips[source_index]
+            .asset_id
+            .clone();
         let asset_kind = self
             .asset(&asset_id)
             .map(|a| a.kind)
             .ok_or_else(|| "El clip referencia un recurso inexistente.".to_string())?;
-        let destination_kind = target_kind.unwrap_or(self.tracks[source_track].kind);
+        let source_kind = self.tracks[source_track].kind;
+        let destination_kind = target_kind.unwrap_or(source_kind);
         if !destination_kind.accepts(asset_kind) {
             return Err(format!(
                 "Un clip de {} no puede moverse a una pista de {}.",
@@ -1244,6 +1441,7 @@ impl Project {
                 },
                 match destination_kind {
                     TrackKind::Video => "video",
+                    TrackKind::Overlay => "superposición",
                     TrackKind::Audio => "audio",
                 }
             ));
@@ -1262,7 +1460,11 @@ impl Project {
             return Ok(()); // ya está en esa posición
         }
 
-        let clip = self.tracks[source_track].clips.remove(source_index);
+        let mut clip = self.tracks[source_track].clips.remove(source_index);
+        // Al mover un video a la pista de superposición conserva su instante del timeline.
+        if destination_kind == TrackKind::Overlay && source_kind != TrackKind::Overlay {
+            clip.overlay_start = round_ms(clip.timeline_start.max(0.0));
+        }
         let mut insert_at = target_index;
         if same_track && target_index > source_index {
             insert_at -= 1;
@@ -1408,14 +1610,22 @@ mod tests {
     fn timeline_positions_follow_order_and_speed() {
         let (mut project, first) = project_with_clip(10.0);
         let asset_id = project.assets[0].id.clone();
-        let second = project.add_clip_from_asset(&asset_id, None).expect("second clip");
+        let second = project
+            .add_clip_from_asset(&asset_id, None)
+            .expect("second clip");
 
         assert_eq!(first.timeline_start, 0.0);
         assert_eq!(second.timeline_start, 10.0);
         assert_eq!(project.duration(), 20.0);
 
         project
-            .update_clip(&first.id, ClipPatch { speed: Some(2.0), ..Default::default() })
+            .update_clip(
+                &first.id,
+                ClipPatch {
+                    speed: Some(2.0),
+                    ..Default::default()
+                },
+            )
             .expect("speed");
         assert_eq!(project.duration(), 15.0);
         assert_eq!(project.find_clip(&second.id).unwrap().timeline_start, 5.0);
@@ -1468,8 +1678,15 @@ mod tests {
 
         // Mover el primero "antes del tercero" (índice 2 en la lista original).
         project.move_clip(&first.id, 2, None).expect("move");
-        let ids: Vec<String> = project.tracks[0].clips.iter().map(|c| c.id.clone()).collect();
-        assert_eq!(ids, vec![second.id.clone(), first.id.clone(), third.id.clone()]);
+        let ids: Vec<String> = project.tracks[0]
+            .clips
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![second.id.clone(), first.id.clone(), third.id.clone()]
+        );
     }
 
     #[test]
@@ -1670,5 +1887,138 @@ mod tests {
         });
         assert!(bad_format.is_err());
         assert_eq!(project.export.fps, 60);
+    }
+
+    #[test]
+    fn volume_accepts_minus_20_to_plus_20_db() {
+        let (mut project, clip) = project_with_clip(5.0);
+        let max = project
+            .update_clip(
+                &clip.id,
+                ClipPatch {
+                    volume: Some(10.0),
+                    ..Default::default()
+                },
+            )
+            .expect("+20 dB");
+        assert_eq!(max.volume, 10.0);
+        let above = project
+            .update_clip(
+                &clip.id,
+                ClipPatch {
+                    volume: Some(50.0),
+                    ..Default::default()
+                },
+            )
+            .expect("limitado a +20 dB");
+        assert_eq!(above.volume, 10.0);
+        let low = project
+            .update_clip(
+                &clip.id,
+                ClipPatch {
+                    volume: Some(0.1),
+                    ..Default::default()
+                },
+            )
+            .expect("-20 dB");
+        assert_eq!(low.volume, 0.1);
+        project
+            .validate()
+            .expect("proyecto válido con volumen a +20 dB");
+    }
+
+    #[test]
+    fn overlay_track_positions_clips_at_arbitrary_times() {
+        let (mut project, _) = project_with_clip(10.0);
+        let asset_id = project.assets[0].id.clone();
+        let overlay = project
+            .add_clip_from_asset_at(&asset_id, Some(TrackKind::Overlay), None, Some(3.5))
+            .expect("superposición");
+        assert_eq!(overlay.timeline_start, 3.5);
+        assert_eq!(overlay.overlay_start, 3.5);
+        // La duración del proyecto no cambia (3.5 + 10 = 13.5 sí supera al video,
+        // pero la exportación usa la pista de video como duración maestra).
+        assert_eq!(project.tracks[0].clips.len(), 1);
+        let overlay_track = project
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackKind::Overlay)
+            .expect("pista de superposición");
+        assert_eq!(overlay_track.clips.len(), 1);
+
+        // Actualizar la posición y el tamaño de la superposición.
+        let moved = project
+            .update_clip(
+                &overlay.id,
+                ClipPatch {
+                    overlay_start: Some(1.25),
+                    overlay_x: Some(130.0),
+                    overlay_y: Some(-5.0),
+                    overlay_scale: Some(250.0),
+                    ..Default::default()
+                },
+            )
+            .expect("ajustes de superposición");
+        assert_eq!(moved.timeline_start, 1.25);
+        assert_eq!(moved.overlay_x, 100.0);
+        assert_eq!(moved.overlay_y, 0.0);
+        assert_eq!(moved.overlay_scale, 100.0);
+        project
+            .validate()
+            .expect("proyecto válido con superposición");
+    }
+
+    #[test]
+    fn add_clip_inserts_at_requested_index() {
+        let (mut project, first) = project_with_clip(5.0);
+        let asset_id = project.assets[0].id.clone();
+        let inserted = project
+            .add_clip_from_asset_at(&asset_id, Some(TrackKind::Video), Some(0), None)
+            .expect("insertar al inicio");
+        assert_eq!(project.tracks[0].clips[0].id, inserted.id);
+        assert_eq!(project.tracks[0].clips[1].id, first.id);
+        assert_eq!(project.tracks[0].clips[1].timeline_start, 5.0);
+        assert_eq!(inserted.timeline_start, 0.0);
+    }
+
+    #[test]
+    fn overlay_split_and_duplicate_keep_contiguous_times() {
+        let (mut project, _) = project_with_clip(10.0);
+        let asset_id = project.assets[0].id.clone();
+        let overlay = project
+            .add_clip_from_asset_at(&asset_id, Some(TrackKind::Overlay), None, Some(2.0))
+            .expect("superposición");
+        let (left, right) = project
+            .split_clip(&overlay.id, 6.0)
+            .expect("dividir superposición");
+        assert_eq!(left.timeline_start, 2.0);
+        assert_eq!(left.timeline_end(), 6.0);
+        assert_eq!(right.timeline_start, 6.0);
+        assert_eq!(right.timeline_end(), 12.0);
+
+        let copy = project
+            .duplicate_clip(&left.id)
+            .expect("duplicar superposición");
+        assert_eq!(copy.overlay_start, left.timeline_end());
+        project.validate().expect("proyecto válido");
+    }
+
+    #[test]
+    fn move_clip_to_overlay_keeps_timeline_time() {
+        let (mut project, first) = project_with_clip(5.0);
+        let asset_id = project.assets[0].id.clone();
+        let second = project
+            .add_clip_from_asset(&asset_id, None)
+            .expect("segundo clip");
+        // Mover el segundo clip (empieza en 5 s) a la pista de superposición.
+        project
+            .move_clip(&second.id, 0, Some(TrackKind::Overlay))
+            .expect("mover a superposición");
+        let moved = project.find_clip(&second.id).unwrap().clone();
+        assert_eq!(moved.timeline_start, 5.0);
+        assert_eq!(moved.overlay_start, 5.0);
+        assert_eq!(project.tracks[0].clips.len(), 1);
+        assert_eq!(project.tracks[0].clips[0].id, first.id);
+        project.validate().expect("proyecto válido tras mover");
     }
 }

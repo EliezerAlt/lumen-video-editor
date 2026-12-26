@@ -32,8 +32,8 @@ use uuid::Uuid;
 
 use crate::error::{AppError, Result};
 use crate::models::{
-    Clip, MediaAsset, MediaKind, OutputFormat, TrackKind, VideoCodec, MAX_SPEED, MAX_VOLUME,
-    MIN_SPEED,
+    Clip, MediaAsset, MediaKind, OutputFormat, TrackKind, VideoCodec, MAX_OVERLAY_SCALE, MAX_SPEED,
+    MAX_VOLUME, MIN_OVERLAY_SCALE, MIN_SPEED,
 };
 
 use super::{
@@ -82,11 +82,22 @@ impl FfmpegEngine {
     /// instalador) y, si no existen, cae a la resolución habitual (variables de
     /// entorno o PATH). Así el instalador funciona en equipos sin FFmpeg.
     pub fn with_bundled_dir(resource_dir: &Path) -> Self {
-        let ffmpeg_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-        let ffprobe_name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
-        let ffmpeg = [resource_dir.join(ffmpeg_name), resource_dir.join("resources").join(ffmpeg_name)]
-            .into_iter()
-            .find(|candidate| candidate.is_file());
+        let ffmpeg_name = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
+        let ffprobe_name = if cfg!(windows) {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        };
+        let ffmpeg = [
+            resource_dir.join(ffmpeg_name),
+            resource_dir.join("resources").join(ffmpeg_name),
+        ]
+        .into_iter()
+        .find(|candidate| candidate.is_file());
         match ffmpeg {
             Some(ffmpeg_path) => {
                 let sibling_probe = ffmpeg_path.with_file_name(ffprobe_name);
@@ -466,6 +477,72 @@ fn build_video_filter(clip: &Clip, spec: &RenderSpec) -> String {
     filters.join(",")
 }
 
+/// Ancho en píxeles (par) de una superposición según su escala porcentual.
+fn overlay_width(clip: &Clip, spec: &RenderSpec) -> u32 {
+    let scale = clip
+        .overlay_scale
+        .clamp(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE);
+    let width = (f64::from(spec.width) * scale / 100.0).round() as u32;
+    width.clamp(2, spec.width.max(2)) & !1
+}
+
+/// Cadena de filtros de video de un clip de la pista de superposición
+/// (picture-in-picture): no rellena a la resolución de salida; se escala al
+/// ancho de la superposición y se deja que `overlay` la posicione en el cuadro.
+fn build_overlay_video_filter(clip: &Clip, spec: &RenderSpec) -> String {
+    let speed = clip.safe_speed();
+    let timeline_duration = clip.timeline_duration();
+    let mut filters: Vec<String> = Vec::new();
+
+    filters.push(format!("setpts=(PTS-STARTPTS)/{speed:.6}"));
+    match clip.rotation.rem_euclid(360) {
+        90 => filters.push("transpose=1".to_string()),
+        180 => {
+            filters.push("transpose=1".to_string());
+            filters.push("transpose=1".to_string());
+        }
+        270 => filters.push("transpose=2".to_string()),
+        _ => {}
+    }
+    if clip.flip_h {
+        filters.push("hflip".to_string());
+    }
+    if clip.flip_v {
+        filters.push("vflip".to_string());
+    }
+    filters.push(format!("fps={}", spec.fps));
+    filters.push(format!(
+        "scale={}:-2:flags=lanczos",
+        overlay_width(clip, spec)
+    ));
+    filters.push("setsar=1".to_string());
+
+    if clip.has_color_adjustments() {
+        filters.push(format!(
+            "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
+            clip.brightness, clip.contrast, clip.saturation
+        ));
+    }
+    if clip.fade_in > 1e-9 {
+        filters.push(format!("fade=t=in:st=0:d={:.3}", clip.fade_in));
+    }
+    if clip.fade_out > 1e-9 {
+        let start = (timeline_duration - clip.fade_out).max(0.0);
+        filters.push(format!("fade=t=out:st={start:.3}:d={:.3}", clip.fade_out));
+    }
+    filters.push("format=yuv420p".to_string());
+
+    filters.join(",")
+}
+
+/// Expresiones `x`/`y` del filtro `overlay` para centrar la superposición en
+/// `(overlay_x %, overlay_y %)` del cuadro de salida.
+fn overlay_position(clip: &Clip) -> (String, String) {
+    let x = clip.overlay_x.clamp(0.0, 100.0) / 100.0;
+    let y = clip.overlay_y.clamp(0.0, 100.0) / 100.0;
+    (format!("(W-w)*{x:.4}"), format!("(H-h)*{y:.4}"))
+}
+
 /// Cadena `atempo` equivalente a multiplicar la velocidad por `speed`.
 ///
 /// `atempo` solo acepta factores de 0.5 a 2.0 (conservando el tono), así que para
@@ -514,7 +591,10 @@ fn build_audio_filter(clip: &Clip) -> String {
 /// Grafo `filter_complex` que mezcla el audio ya concatenado de los clips de video
 /// (`[0:a:0]`) con cada clip de la pista de audio, respetando su posición en el
 /// timeline (`adelay`), su velocidad, volumen y fundidos.
-fn build_timeline_mix_graph(audio_jobs: &[ExportJob]) -> String {
+///
+/// `input_offset` es el número de entradas adicionales de video (superposiciones)
+/// que van antes de las entradas de audio en la misma orden de FFmpeg.
+fn build_timeline_mix_graph(audio_jobs: &[ExportJob], input_offset: usize) -> String {
     let mut graph = format!(
         "[0:a:0]aresample={rate},asetpts=PTS-STARTPTS,\
          aformat=sample_fmts=fltp:channel_layouts=stereo[base];",
@@ -528,7 +608,7 @@ fn build_timeline_mix_graph(audio_jobs: &[ExportJob]) -> String {
         graph.push_str(&format!(
             "[{input}:a:0]{chain},adelay={delay_ms}:all=1,\
              aformat=sample_fmts=fltp:channel_layouts=stereo[{label}];",
-            input = index + 1,
+            input = input_offset + index + 1,
         ));
         labels.push_str(&format!("[{label}]"));
     }
@@ -799,11 +879,43 @@ impl FfmpegEngine {
             });
         }
 
-        // Clips de las pistas de audio que se mezclarán con el audio de los videos.
+        // Videos de la pista de superposición (picture-in-picture sobre el video principal).
+        let mut overlay_jobs: Vec<ExportJob> = Vec::new();
+        for track in &project.tracks {
+            if track.kind != TrackKind::Overlay || track.muted {
+                continue;
+            }
+            for clip in &track.clips {
+                let asset = project.asset(&clip.asset_id).ok_or_else(|| {
+                    AppError::InvalidProject(format!(
+                        "El clip superpuesto '{}' referencia un recurso inexistente.",
+                        clip.name
+                    ))
+                })?;
+                if asset.kind != MediaKind::Video {
+                    return Err(AppError::InvalidProject(format!(
+                        "El clip superpuesto '{}' no proviene de un video.",
+                        clip.name
+                    )));
+                }
+                let source = PathBuf::from(&asset.path);
+                if !source.is_file() {
+                    return Err(AppError::FileNotFound(asset.path.clone()));
+                }
+                overlay_jobs.push(ExportJob {
+                    clip: clip.clone(),
+                    source,
+                    has_audio: asset.has_audio,
+                });
+            }
+        }
+
+        // Clips de las pistas de audio (y de audio de las superposiciones) que se
+        // mezclarán con el audio de los videos.
         let mut audio_jobs: Vec<ExportJob> = Vec::new();
         if spec.include_audio && spec.mix_timeline_audio {
             for track in &project.tracks {
-                if track.kind != TrackKind::Audio || track.muted {
+                if !matches!(track.kind, TrackKind::Audio | TrackKind::Overlay) || track.muted {
                     continue;
                 }
                 for clip in &track.clips {
@@ -865,22 +977,59 @@ impl FfmpegEngine {
         tokio::fs::create_dir_all(&work_dir).await?;
         let work_dir_guard = WorkDirGuard(work_dir.clone());
 
-        // --- 3. Render + concatenación ---
+        // --- 3. Render + concatenación (o composición con superposiciones) ---
+        let has_overlays = !overlay_jobs.is_empty();
+        let main_share = if has_overlays { 76.0 } else { RENDER_SHARE };
         let outcome: Result<()> = async {
             let segments = self
-                .render_segments(&jobs, total_duration, &work_dir, &spec, &progress, &cancel)
+                .render_segments(
+                    &jobs,
+                    total_duration,
+                    &work_dir,
+                    &spec,
+                    &progress,
+                    &cancel,
+                    main_share,
+                )
                 .await?;
-            self.concatenate(
-                &segments,
-                &audio_jobs,
-                &work_dir,
-                &output_path,
-                total_duration,
-                &spec,
-                &progress,
-                &cancel,
-            )
-            .await
+            if !has_overlays {
+                self.concatenate(
+                    &segments,
+                    &audio_jobs,
+                    &work_dir,
+                    &output_path,
+                    total_duration,
+                    &spec,
+                    &progress,
+                    &cancel,
+                )
+                .await
+            } else {
+                let overlay_segments = self
+                    .render_overlay_segments(
+                        &overlay_jobs,
+                        &work_dir,
+                        &spec,
+                        &progress,
+                        &cancel,
+                        main_share,
+                        86.0 - main_share,
+                    )
+                    .await?;
+                self.compose_with_overlays(
+                    &segments,
+                    &overlay_jobs,
+                    &overlay_segments,
+                    &audio_jobs,
+                    &work_dir,
+                    &output_path,
+                    total_duration,
+                    &spec,
+                    &progress,
+                    &cancel,
+                )
+                .await
+            }
         }
         .await;
 
@@ -912,6 +1061,8 @@ impl FfmpegEngine {
     }
 
     /// Renderiza cada clip en un segmento MP4 normalizado dentro de `work_dir`.
+    /// `share` es el porcentaje global que cubre todo el renderizado de clips.
+    #[allow(clippy::too_many_arguments)]
     async fn render_segments(
         &self,
         jobs: &[ExportJob],
@@ -920,6 +1071,7 @@ impl FfmpegEngine {
         spec: &RenderSpec,
         progress: &ProgressCallback,
         cancel: &Arc<AtomicBool>,
+        share: f64,
     ) -> Result<Vec<PathBuf>> {
         let clip_count = jobs.len();
         let mut completed = 0.0_f64;
@@ -942,10 +1094,9 @@ impl FfmpegEngine {
             );
 
             // Tramo de progreso que cubre este clip.
-            let base_percent =
-                (completed / total_duration * RENDER_SHARE).clamp(0.0, RENDER_SHARE);
+            let base_percent = (completed / total_duration * share).clamp(0.0, share);
             let span_percent =
-                (timeline_duration / total_duration * RENDER_SHARE).min(RENDER_SHARE - base_percent);
+                (timeline_duration / total_duration * share).min(share - base_percent);
             let span_percent = span_percent.max(0.0);
 
             progress(ExportProgress {
@@ -1048,15 +1199,136 @@ impl FfmpegEngine {
             completed += timeline_duration;
             segments.push(segment);
 
-            let percent = round_tenth(
-                (completed / total_duration * RENDER_SHARE).clamp(0.0, RENDER_SHARE),
-            );
+            let percent = round_tenth((completed / total_duration * share).clamp(0.0, share));
             progress(ExportProgress {
                 stage: ExportStage::Rendering,
                 percent,
                 clip_index: index + 1,
                 clip_count,
                 message: format!("Clip {} de {} listo", index + 1, clip_count),
+            });
+        }
+
+        Ok(segments)
+    }
+
+    /// Renderiza cada clip de la pista de superposición como un segmento MP4 de
+    /// solo video, escalado al tamaño que ocupará dentro del cuadro.
+    #[allow(clippy::too_many_arguments)]
+    async fn render_overlay_segments(
+        &self,
+        jobs: &[ExportJob],
+        work_dir: &Path,
+        spec: &RenderSpec,
+        progress: &ProgressCallback,
+        cancel: &Arc<AtomicBool>,
+        base_share: f64,
+        span_share: f64,
+    ) -> Result<Vec<PathBuf>> {
+        let clip_count = jobs.len();
+        let total_overlay_duration: f64 = jobs
+            .iter()
+            .map(|job| job.clip.timeline_duration())
+            .sum::<f64>()
+            .max(1e-6);
+        let mut completed = 0.0_f64;
+        let mut segments: Vec<PathBuf> = Vec::with_capacity(clip_count);
+
+        for (index, job) in jobs.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AppError::ExportCancelled);
+            }
+            let clip = &job.clip;
+            let timeline_duration = clip.timeline_duration();
+            let segment = work_dir.join(format!("overlay_{index:04}.mp4"));
+            let message = format!(
+                "Renderizando superposición {} de {} — {}",
+                index + 1,
+                clip_count,
+                clip.name
+            );
+            let base_percent = base_share + completed / total_overlay_duration * span_share;
+            let span_percent = (timeline_duration / total_overlay_duration * span_share)
+                .min(base_share + span_share - base_percent)
+                .max(0.0);
+
+            progress(ExportProgress {
+                stage: ExportStage::Rendering,
+                percent: round_tenth(base_percent),
+                clip_index: index,
+                clip_count,
+                message: message.clone(),
+            });
+
+            let chain = build_overlay_video_filter(clip, spec);
+            let graph = format!("[0:v:0]{chain}[v]");
+            let mut command = build_command(&self.ffmpeg);
+            command
+                .arg("-hide_banner")
+                .arg("-loglevel")
+                .arg("error")
+                .arg("-nostdin")
+                .arg("-nostats")
+                .arg("-y")
+                .arg("-ss")
+                .arg(format!("{:.3}", clip.trim_start))
+                .arg("-t")
+                .arg(format!("{:.3}", clip.source_duration()))
+                .arg("-i")
+                .arg(&job.source)
+                .arg("-filter_complex")
+                .arg(&graph)
+                .arg("-map")
+                .arg("[v]")
+                .arg("-an")
+                .arg("-c:v")
+                .arg(spec.video_codec.encoder())
+                .arg("-preset")
+                .arg(&spec.preset)
+                .arg("-crf")
+                .arg(spec.crf.to_string())
+                .arg("-pix_fmt")
+                .arg("yuv420p");
+            if spec.video_codec == VideoCodec::Hevc {
+                command.arg("-tag:v").arg("hvc1");
+            }
+            command
+                .arg("-movflags")
+                .arg("+faststart")
+                .arg("-progress")
+                .arg("pipe:1")
+                .arg(&segment);
+
+            run_with_progress(
+                command,
+                &self.ffmpeg,
+                timeline_duration,
+                base_percent,
+                span_percent,
+                index,
+                clip_count,
+                ExportStage::Rendering,
+                &message,
+                progress,
+                cancel,
+            )
+            .await?;
+
+            if !segment.is_file() {
+                return Err(AppError::FfmpegFailed(format!(
+                    "FFmpeg no generó el segmento de superposición '{}'.",
+                    segment.display()
+                )));
+            }
+            completed += timeline_duration;
+            segments.push(segment);
+
+            progress(ExportProgress {
+                stage: ExportStage::Rendering,
+                percent: round_tenth((base_percent + span_percent).min(base_share + span_share)),
+                clip_index: index + 1,
+                clip_count,
+                message: format!("Superposición {} de {} lista", index + 1, clip_count),
             });
         }
 
@@ -1148,7 +1420,7 @@ impl FfmpegEngine {
             }
             command
                 .arg("-filter_complex")
-                .arg(build_timeline_mix_graph(audio_jobs))
+                .arg(build_timeline_mix_graph(audio_jobs, 0))
                 .arg("-map")
                 .arg("0:v:0")
                 .arg("-map")
@@ -1184,6 +1456,181 @@ impl FfmpegEngine {
             total_duration,
             RENDER_SHARE,
             100.0 - RENDER_SHARE,
+            clip_count,
+            clip_count,
+            ExportStage::Concatenating,
+            message,
+            progress,
+            cancel,
+        )
+        .await
+    }
+
+    /// Une los segmentos principales y compone encima las superposiciones
+    /// (picture-in-picture) en una sola pasada de codificación.
+    ///
+    /// - Entrada 0: lista `concat` de los segmentos principales (video + audio).
+    /// - Entradas 1..=N: segmentos de superposición ya escalados.
+    /// - Entradas siguientes: clips de audio del timeline y de las superposiciones.
+    #[allow(clippy::too_many_arguments)]
+    async fn compose_with_overlays(
+        &self,
+        segments: &[PathBuf],
+        overlay_jobs: &[ExportJob],
+        overlay_segments: &[PathBuf],
+        audio_jobs: &[ExportJob],
+        work_dir: &Path,
+        output_path: &Path,
+        total_duration: f64,
+        spec: &RenderSpec,
+        progress: &ProgressCallback,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<()> {
+        if segments.is_empty() || overlay_segments.len() != overlay_jobs.len() {
+            return Err(AppError::Internal(
+                "No hay segmentos que componer.".to_string(),
+            ));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AppError::ExportCancelled);
+        }
+
+        let mut list = String::new();
+        for segment in segments {
+            let name = segment
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| AppError::Internal("Nombre de segmento inválido.".to_string()))?;
+            list.push_str(&format!("file '{name}'\n"));
+        }
+        tokio::fs::write(work_dir.join("concat.txt"), list).await?;
+
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+        }
+
+        // Grafo de video: encadena un filtro `overlay` por cada superposición.
+        let mut video_graph = String::new();
+        let mut current = "0:v:0".to_string();
+        for (index, job) in overlay_jobs.iter().enumerate() {
+            let label = format!("ov{index}");
+            let output = format!("v{index}");
+            let start = job.clip.timeline_start.max(0.0);
+            let (x, y) = overlay_position(&job.clip);
+            video_graph.push_str(&format!(
+                "[{input}:v:0]setpts=PTS+{start:.3}/TB[{label}];",
+                input = index + 1
+            ));
+            video_graph.push_str(&format!(
+                "[{current}][{label}]overlay=x='{x}':y='{y}':eof_action=pass[{output}];"
+            ));
+            current = output;
+        }
+        video_graph.push_str(&format!("[{current}]format=yuv420p[vout]"));
+
+        let clip_count = segments.len();
+        let message = "Componiendo superposiciones y audio…";
+        let base_percent = 86.0;
+        progress(ExportProgress {
+            stage: ExportStage::Concatenating,
+            percent: base_percent,
+            clip_index: clip_count,
+            clip_count,
+            message: message.to_string(),
+        });
+
+        let mut command = build_command(&self.ffmpeg);
+        command
+            .current_dir(work_dir)
+            .arg("-hide_banner")
+            .arg("-loglevel")
+            .arg("error")
+            .arg("-nostdin")
+            .arg("-nostats")
+            .arg("-y")
+            .arg("-f")
+            .arg("concat")
+            .arg("-safe")
+            .arg("0")
+            .arg("-i")
+            .arg("concat.txt");
+        for segment in overlay_segments {
+            command.arg("-i").arg(segment);
+        }
+        for job in audio_jobs {
+            command
+                .arg("-ss")
+                .arg(format!("{:.3}", job.clip.trim_start))
+                .arg("-t")
+                .arg(format!("{:.3}", job.clip.source_duration()))
+                .arg("-i")
+                .arg(&job.source);
+        }
+
+        let mut filter_complex = video_graph;
+        if spec.include_audio && !audio_jobs.is_empty() {
+            filter_complex.push(';');
+            filter_complex.push_str(&build_timeline_mix_graph(
+                audio_jobs,
+                overlay_segments.len(),
+            ));
+        }
+        command
+            .arg("-filter_complex")
+            .arg(&filter_complex)
+            .arg("-map")
+            .arg("[vout]");
+
+        if !spec.include_audio {
+            command.arg("-an");
+        } else if audio_jobs.is_empty() {
+            command.arg("-map").arg("0:a:0").arg("-c:a").arg("copy");
+        } else {
+            command
+                .arg("-map")
+                .arg("[mix]")
+                .arg("-c:a")
+                .arg("aac")
+                .arg("-b:a")
+                .arg(format!("{}k", spec.audio_bitrate))
+                .arg("-ar")
+                .arg(AUDIO_RATE.to_string())
+                .arg("-ac")
+                .arg("2");
+        }
+
+        command
+            .arg("-c:v")
+            .arg(spec.video_codec.encoder())
+            .arg("-preset")
+            .arg(&spec.preset)
+            .arg("-crf")
+            .arg(spec.crf.to_string())
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-t")
+            .arg(format!("{total_duration:.3}"));
+        if spec.video_codec == VideoCodec::Hevc && spec.output_format != OutputFormat::Mkv {
+            command.arg("-tag:v").arg("hvc1");
+        }
+        if spec.output_format.supports_faststart() {
+            command.arg("-movflags").arg("+faststart");
+        }
+        command
+            .arg("-f")
+            .arg(spec.output_format.muxer())
+            .arg("-progress")
+            .arg("pipe:1")
+            .arg(output_path);
+
+        run_with_progress(
+            command,
+            &self.ffmpeg,
+            total_duration,
+            base_percent,
+            100.0 - base_percent,
             clip_count,
             clip_count,
             ExportStage::Concatenating,
@@ -1242,6 +1689,10 @@ mod tests {
             saturation: 1.0,
             fade_in: 0.0,
             fade_out: 0.0,
+            overlay_start: 0.0,
+            overlay_x: 75.0,
+            overlay_y: 75.0,
+            overlay_scale: 30.0,
         }
     }
 
@@ -1279,7 +1730,10 @@ mod tests {
                     .trim_start_matches("atempo=")
                     .parse()
                     .expect("factor numérico");
-                assert!((0.5..=2.0).contains(&value), "factor fuera de rango: {value}");
+                assert!(
+                    (0.5..=2.0).contains(&value),
+                    "factor fuera de rango: {value}"
+                );
                 product *= value;
             }
             assert!((product - speed).abs() < 1e-3, "{speed} => {product}");
@@ -1347,6 +1801,43 @@ mod tests {
     }
 
     #[test]
+    fn audio_filter_supports_boost_up_to_plus_20_db() {
+        let boosted = build_audio_filter(&plain_clip(1.0, 10.0, false));
+        assert!(boosted.contains("volume=10.0000"), "{boosted}");
+        let cut = build_audio_filter(&plain_clip(1.0, 0.1, false));
+        assert!(cut.contains("volume=0.1000"), "{cut}");
+        // Por encima de +20 dB se limita al máximo permitido.
+        let clamped = build_audio_filter(&plain_clip(1.0, 25.0, false));
+        assert!(clamped.contains("volume=10.0000"), "{clamped}");
+    }
+
+    #[test]
+    fn overlay_filter_scales_without_pad_and_positions() {
+        let mut clip = plain_clip(1.0, 1.0, false);
+        let mut landscape = spec();
+        landscape.width = 1920;
+        landscape.height = 1080;
+        clip.overlay_scale = 30.0;
+        let filter = build_overlay_video_filter(&clip, &landscape);
+        // 30 % de 1920 = 576 px de ancho, alto proporcional (par) y sin relleno.
+        assert!(filter.contains("scale=576:-2:flags=lanczos"), "{filter}");
+        assert!(!filter.contains("pad="), "{filter}");
+        assert!(filter.ends_with("format=yuv420p"));
+
+        clip.overlay_x = 25.0;
+        clip.overlay_y = 80.0;
+        let (x, y) = overlay_position(&clip);
+        assert_eq!(x, "(W-w)*0.2500");
+        assert_eq!(y, "(H-h)*0.8000");
+
+        // La escala se limita al rango válido (5–100 %).
+        clip.overlay_scale = 500.0;
+        assert_eq!(overlay_width(&clip, &landscape), 1920);
+        clip.overlay_scale = 1.0;
+        assert_eq!(overlay_width(&clip, &landscape), 96);
+    }
+
+    #[test]
     fn rational_parsing_handles_ntsc_rates_and_garbage() {
         assert!((parse_rational("30000/1001").unwrap() - 29.97).abs() < 0.01);
         assert_eq!(parse_rational("0/0"), None);
@@ -1364,7 +1855,8 @@ mod tests {
 
     impl TempDir {
         fn new(label: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("clipforge-test-{label}-{}", Uuid::new_v4()));
+            let path =
+                std::env::temp_dir().join(format!("clipforge-test-{label}-{}", Uuid::new_v4()));
             std::fs::create_dir_all(&path).expect("crear directorio temporal");
             Self(path)
         }
@@ -1401,11 +1893,28 @@ mod tests {
             run_ffmpeg(
                 engine,
                 &[
-                    "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=3",
-                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-shortest", first.to_str().unwrap(),
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=640x360:rate=30:duration=3",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=48000:duration=3",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-shortest",
+                    first.to_str().unwrap(),
                 ],
             )
             .await,
@@ -1416,10 +1925,22 @@ mod tests {
             run_ffmpeg(
                 engine,
                 &[
-                    "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", "testsrc=size=360x640:rate=25:duration=2",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-                    "-an", second.to_str().unwrap(),
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=360x640:rate=25:duration=2",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-an",
+                    second.to_str().unwrap(),
                 ],
             )
             .await,
@@ -1433,8 +1954,12 @@ mod tests {
         let (id_a, id_b) = (asset_a.id.clone(), asset_b.id.clone());
         project.assets.push(asset_a);
         project.assets.push(asset_b);
-        let clip_a = project.add_clip_from_asset(&id_a, None).expect("añadir clip_a");
-        project.add_clip_from_asset(&id_b, None).expect("añadir clip_b");
+        let clip_a = project
+            .add_clip_from_asset(&id_a, None)
+            .expect("añadir clip_a");
+        project
+            .add_clip_from_asset(&id_b, None)
+            .expect("añadir clip_b");
 
         // Efectos y edición variados sobre el primer clip.
         let patch = ClipPatch {
@@ -1451,7 +1976,9 @@ mod tests {
             fade_out: Some(0.2),
             ..Default::default()
         };
-        project.update_clip(&clip_a.id, patch).expect("aplicar efectos");
+        project
+            .update_clip(&clip_a.id, patch)
+            .expect("aplicar efectos");
         (engine, project)
     }
 
@@ -1484,13 +2011,86 @@ mod tests {
             .expect("exportar MP4");
 
         assert_eq!((result.width, result.height), (1920, 1080));
-        assert!(result.file_size > 0, "el archivo exportado no puede estar vacío");
+        assert!(
+            result.file_size > 0,
+            "el archivo exportado no puede estar vacío"
+        );
         let info = engine.probe(&output).await.expect("probe salida");
         assert_eq!((info.width, info.height), (1920, 1080));
         assert_eq!(info.video_codec.as_deref(), Some("h264"));
-        assert!(info.has_audio, "la salida debe tener audio (clip mudo sintetizado)");
+        assert!(
+            info.has_audio,
+            "la salida debe tener audio (clip mudo sintetizado)"
+        );
         assert_eq!(info.audio_codec.as_deref(), Some("aac"));
         // Duración esperada: (2 s / 1.5) + 2 s = 3.333 s.
+        assert!(
+            (info.duration - 3.333).abs() < 0.35,
+            "duración inesperada: {}",
+            info.duration
+        );
+    }
+
+    #[tokio::test]
+    async fn exports_with_picture_in_picture_overlay_and_boosted_volume() {
+        let engine = FfmpegEngine::new();
+        if !engine.status().await.is_ready() {
+            eprintln!("FFmpeg no disponible: prueba de exportación omitida");
+            return;
+        }
+        let dir = TempDir::new("export-overlay");
+        let (engine, mut project) = sample_project(&engine, &dir.0).await;
+        let overlay_asset = project.assets[1].id.clone();
+        // Superponer el segundo video a partir del segundo 1, a 1/3 del ancho.
+        let overlay = project
+            .add_clip_from_asset_at(&overlay_asset, Some(TrackKind::Overlay), None, Some(1.0))
+            .expect("añadir superposición");
+        assert_eq!(overlay.timeline_start, 1.0);
+        project
+            .update_clip(
+                &overlay.id,
+                ClipPatch {
+                    overlay_scale: Some(35.0),
+                    overlay_x: Some(20.0),
+                    overlay_y: Some(20.0),
+                    ..Default::default()
+                },
+            )
+            .expect("ajustar superposición");
+        // Volumen al máximo (+20 dB): 10.0 lineal.
+        let first_id = project.tracks[0].clips[0].id.clone();
+        let boosted = project
+            .update_clip(
+                &first_id,
+                ClipPatch {
+                    volume: Some(10.0),
+                    ..Default::default()
+                },
+            )
+            .expect("subir volumen");
+        assert_eq!(boosted.volume, 10.0);
+
+        let output = dir.0.join("salida_overlay.mp4");
+        let progress: ProgressCallback = Arc::new(|_update: ExportProgress| {});
+        let result = engine
+            .export(ExportRequest {
+                project: project.clone(),
+                output_path: output.clone(),
+                progress,
+                cancel: Arc::new(AtomicBool::new(false)),
+                mix_timeline_audio: true,
+            })
+            .await
+            .expect("exportar MP4 con superposición");
+
+        assert_eq!((result.width, result.height), (1920, 1080));
+        let info = engine.probe(&output).await.expect("probe salida overlay");
+        assert_eq!((info.width, info.height), (1920, 1080));
+        assert_eq!(info.video_codec.as_deref(), Some("h264"));
+        assert!(
+            info.has_audio,
+            "la salida con superposición conserva el audio"
+        );
         assert!(
             (info.duration - 3.333).abs() < 0.35,
             "duración inesperada: {}",
@@ -1514,9 +2114,17 @@ mod tests {
             run_ffmpeg(
                 &engine,
                 &[
-                    "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=2",
-                    "-c:a", "pcm_s16le", music.to_str().unwrap(),
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=880:sample_rate=48000:duration=2",
+                    "-c:a",
+                    "pcm_s16le",
+                    music.to_str().unwrap(),
                 ],
             )
             .await,
@@ -1620,6 +2228,9 @@ mod tests {
         let mkv_info = engine.probe(&mkv).await.expect("probe MKV");
         assert_eq!((mkv_info.width, mkv_info.height), (1080, 1080));
         assert_eq!(mkv_info.video_codec.as_deref(), Some("h264"));
-        assert!(!mkv_info.has_audio, "la exportación sin audio no debe tener pista de audio");
+        assert!(
+            !mkv_info.has_audio,
+            "la exportación sin audio no debe tener pista de audio"
+        );
     }
 }

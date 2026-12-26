@@ -6,7 +6,7 @@
 
 export type AspectRatio = 'landscape' | 'portrait' | 'square' | 'feed' | 'classic' | 'tall';
 export type MediaKind = 'video' | 'audio';
-export type TrackKind = 'video' | 'audio';
+export type TrackKind = 'video' | 'overlay' | 'audio';
 export type OutputFormat = 'mp4' | 'mov' | 'mkv';
 export type VideoCodec = 'h264' | 'hevc';
 
@@ -51,6 +51,20 @@ export interface Clip {
   fade_in: number;
   /** Fundido de salida a negro (segundos del timeline). */
   fade_out: number;
+  /** Instante del timeline (s) donde empieza el clip en una pista de superposición. */
+  overlay_start: number;
+  /** Centro horizontal de la superposición en porcentaje del cuadro (`0..=100`). */
+  overlay_x: number;
+  /** Centro vertical de la superposición en porcentaje del cuadro (`0..=100`). */
+  overlay_y: number;
+  /** Ancho de la superposición en porcentaje del cuadro (`5..=100`). */
+  overlay_scale: number;
+}
+
+/** Clip y recurso de una superposición activa, para dibujarla en la vista previa. */
+export interface PreviewOverlay {
+  clip: Clip;
+  asset: MediaAsset;
 }
 
 export interface Track {
@@ -104,6 +118,10 @@ export interface ClipPatch {
   saturation?: number;
   fade_in?: number;
   fade_out?: number;
+  overlay_start?: number;
+  overlay_x?: number;
+  overlay_y?: number;
+  overlay_scale?: number;
 }
 
 /** Cambios parciales de los ajustes de exportación. */

@@ -23,11 +23,40 @@ export function clipEnd(clip: Clip): number {
   return clip.timeline_start + clipDuration(clip);
 }
 
-/** Duración total del proyecto (fin del clip más lejano). */
+/** Volumen lineal mínimo/máximo editables (`0.1 = -20 dB`, `10 = +20 dB`). */
+export const MIN_VOLUME = 0.1;
+export const MAX_VOLUME = 10;
+export const MIN_VOLUME_DB = -20;
+export const MAX_VOLUME_DB = 20;
+
+/** Convierte volumen lineal (1 = original) a dB. `0` devuelve `-Infinity`. */
+export function volumeToDb(volume: number): number {
+  if (!Number.isFinite(volume) || volume <= 0) return -Infinity;
+  return 20 * Math.log10(volume);
+}
+
+/** Convierte dB a volumen lineal redondeado a milésimas. */
+export function dbToVolume(db: number): number {
+  const safe = Number.isFinite(db) ? Math.min(Math.max(db, MIN_VOLUME_DB), MAX_VOLUME_DB) : 0;
+  return Math.round(10 ** (safe / 20) * 1000) / 1000;
+}
+
+/** Texto legible de un volumen lineal en dB (`-∞ dB`, `-6.0 dB`, `+20.0 dB`). */
+export function formatVolumeDb(volume: number): string {
+  const db = volumeToDb(volume);
+  if (!Number.isFinite(db)) return '-∞ dB';
+  const rounded = Math.round(db * 10) / 10;
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)} dB`;
+}
+
+/** Duración total del proyecto (fin del clip más lejano de cualquier pista). */
 export function projectDuration(project: Project): number {
   return project.tracks.reduce((longest, track) => {
-    const last = track.clips[track.clips.length - 1];
-    return last ? Math.max(longest, clipEnd(last)) : longest;
+    for (const clip of track.clips) {
+      const end = clipEnd(clip);
+      if (end > longest) longest = end;
+    }
+    return longest;
   }, 0);
 }
 
@@ -56,6 +85,14 @@ export function findClipAtTime(project: Project, time: number): Clip | null {
   }
   return null;
 }
+
+/**
+ * Arrastrar un recurso desde Medios a la timeline: la timeline lo detecta por
+ * estos MIME personalizados (el tipo indica si es video o audio).
+ */
+export const ASSET_MIME_VIDEO = 'application/x-lumen-asset-video';
+export const ASSET_MIME_AUDIO = 'application/x-lumen-asset-audio';
+export const ASSET_MIME = ASSET_MIME_VIDEO;
 
 /** Formatea segundos como `mm:ss`, `hh:mm:ss` o con décimas (`mm:ss.d`). */
 export function formatTime(seconds: number, withTenths = false): string {

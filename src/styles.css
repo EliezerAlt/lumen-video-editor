@@ -107,16 +107,35 @@ p {
   min-height: 0;
   display: grid;
   grid-template-columns: 288px minmax(0, 1fr) 332px;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+/* La timeline ocupa toda la franja inferior, de borde a borde. */
+.media-panel {
+  grid-column: 1;
+  grid-row: 1;
 }
 
 .center-column {
+  grid-column: 2;
+  grid-row: 1;
   min-width: 0;
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   background: #0d0f15;
+}
+
+.properties {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+.timeline {
+  grid-column: 1 / -1;
+  grid-row: 2;
 }
 
 .spacer {
@@ -517,9 +536,14 @@ input[type='range']::-moz-range-thumb {
   border-radius: 12px;
   background: var(--panel-2);
   border: 1px solid var(--border);
+  cursor: grab;
   transition:
     border-color 0.15s ease,
     background 0.15s ease;
+}
+
+.asset-card:active {
+  cursor: grabbing;
 }
 
 .asset-card:hover {
@@ -682,6 +706,14 @@ input[type='range']::-moz-range-thumb {
   object-fit: contain;
   background: #000;
   cursor: pointer;
+}
+
+.preview-overlay-video {
+  display: block;
+  height: auto;
+  max-height: 100%;
+  object-fit: contain;
+  background: transparent;
 }
 
 .preview-empty {
@@ -902,7 +934,9 @@ input[type='range']::-moz-range-thumb {
 
 .timeline-body {
   display: flex;
-  height: 180px;
+  min-height: 180px;
+  max-height: min(360px, 44vh);
+  overflow-y: auto;
 }
 
 .timeline-labels {
@@ -930,6 +964,10 @@ input[type='range']::-moz-range-thumb {
 
 .track-label.video {
   height: 88px;
+}
+
+.track-label.overlay {
+  height: 72px;
 }
 
 .track-label.audio {
@@ -962,6 +1000,10 @@ input[type='range']::-moz-range-thumb {
 
 .track-label.audio .track-dot {
   background: linear-gradient(135deg, #2dd4bf, #34d399);
+}
+
+.track-label.overlay .track-dot {
+  background: linear-gradient(135deg, #f59e0b, #f472b6);
 }
 
 .timeline-scroll {
@@ -1019,6 +1061,11 @@ input[type='range']::-moz-range-thumb {
 .track-row.video {
   height: 88px;
   background-color: #10131c;
+}
+
+.track-row.overlay {
+  height: 72px;
+  background-color: #141019;
 }
 
 .track-row.audio {
@@ -1277,6 +1324,11 @@ input[type='range']::-moz-range-thumb {
   border-color: rgba(45, 212, 191, 0.3);
   background-color: #1c3a44;
   background-image: linear-gradient(135deg, rgba(45, 212, 191, 0.32), rgba(108, 140, 255, 0.22));
+}
+
+.clip.overlay {
+  border-color: rgba(245, 158, 11, 0.45);
+  background-color: #3a2430;
 }
 
 .clip:hover {

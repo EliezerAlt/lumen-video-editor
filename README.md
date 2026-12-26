@@ -4,16 +4,16 @@
 
 ## Descargar
 
-Instaladores para Windows x64 en **[Releases v1.0.2](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.2)**:
+Instaladores para Windows x64 en **[Releases v1.0.3](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.3)**:
 
-- `Lumen.Video.Editor_1.0.2_x64-setup.exe` (recomendado, NSIS)
-- `Lumen.Video.Editor_1.0.2_x64_en-US.msi` (MSI)
+- `Lumen.Video.Editor_1.0.3_x64-setup.exe` (recomendado, NSIS)
+- `Lumen.Video.Editor_1.0.3_x64_en-US.msi` (MSI)
 
 Ambos incluyen FFmpeg y FFprobe; no hace falta instalarlos aparte. El instalador no está firmado: si SmartScreen avisa, elige «Más información» > «Ejecutar de todas formas».
 
 La app consulta al arrancar la última release de GitHub y, si hay una versión más nueva, muestra un aviso con las notas y un botón para descargar el instalador. Si no hay conexión, la comprobación falla en silencio.
 
-Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen, aplica rotación, espejo, color y fundidos, mezcla la pista de audio del timeline con el audio de los clips, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio, mezcla de pista y sin audio) con progreso real y cancelación.
+Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen (−20 a +20 dB), aplica rotación, espejo, color y fundidos, superpone videos (picture-in-picture) sobre el video principal, mezcla la pista de audio del timeline con el audio de los clips, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio, mezcla de pista y sin audio) con progreso real y cancelación.
 
 - **Frontend:** React 19 + TypeScript + Vite (tema oscuro propio, sin librería de UI).
 - **Escritorio:** Tauri v2.
@@ -144,18 +144,19 @@ cd src-tauri; cargo clippy --all-targets
 ## Cómo se usa
 
 1. **Importar:** pulsa *Importar video o audio* (MP4, MOV, MKV, M4V, WEBM; MP3, WAV, M4A, AAC, FLAC, OGG). FFprobe extrae duración, resolución, fps y códecs; para videos se genera una miniatura JPEG en la caché de la app.
-2. **Añadir al timeline:** botón **+** de cada tarjeta (los videos van a la pista *Video* y los audios a la pista *Audio*).
+2. **Añadir al timeline:** botón **+** de cada tarjeta o **arrastra la tarjeta desde Medios hasta la pista** deseada (los videos van a *Video* o a *Superposición*; los audios a *Audio*). Al soltar en una pista se inserta en la posición/tiempo más cercanos al punto de soltado. La timeline ocupa toda la franja inferior de la ventana.
 3. **Editar:**
    - Clic en un clip para seleccionarlo; clic en el fondo/regla del timeline para mover el cabezal (también se puede arrastrar).
    - **Recortar:** arrastra las asas del clip seleccionado o usa los sliders *Inicio* / *Fin* del panel de propiedades.
    - **Reordenar:** arrastra un clip y suéltalo antes de otro o al final de la pista.
    - **Dividir:** botón *Dividir* o tecla `S` (corta en el cabezal; mínimo 0,05 s desde los bordes).
    - **Eliminar:** botón *Eliminar* o teclas `Supr` / `Backspace`.
-   - **Velocidad** (0,25×–4× con botones rápidos; deslizador y modelo hasta 10×) y **volumen** (0–200 %, con silencio).
+   - **Velocidad** (0,25×–4× con botones rápidos; deslizador y modelo hasta 10×) y **volumen** (−20 a +20 dB en el deslizador, con valor en dB, botón 0 dB y silencio; la vista previa aplica la ganancia real con Web Audio y la exportación con el filtro `volume`).
    - **Duplicar:** botón *Duplicar* del panel (copia justo detrás con todos sus ajustes y efectos).
    - **Transformar:** girar 90° a izquierda/derecha (rotación 0/90/180/270), espejo horizontal y vertical.
    - **Color:** brillo (−100…+100), contraste (0–200 %) y saturación (0–300 %), con restablecer.
    - **Fundidos:** de entrada y de salida a negro (también en el audio del clip); se reajustan solos al recortar, acelerar o dividir.
+   - **Superposición (PiP):** arrastra un video a la pista *Superposición* (o muévelo allí). En el panel de propiedades ajusta su inicio en el timeline, posición X/Y (0–100 % del cuadro), tamaño (5–100 % del ancho) y presets de esquina/centro. La vista previa lo dibuja sobre el video y la exportación lo compone con el filtro `overlay` de FFmpeg.
 4. **Formato:** el selector rápido **16:9 / 9:16** del reproductor cambia la vista previa y la relación de salida (y muestra la relación activa si es otra); las 6 relaciones (16:9, 9:16, 1:1, 4:5, 4:3 y 3:4) se eligen en la ventana de exportación.
 5. **Exportar:** pulsa *Exportar* (`Ctrl+E`): se abre la ventana **Exportar video** con formato (MP4/MOV/MKV), relación de aspecto y resolución, códec (H.264/H.265), fps (24/25/30/50/60), calidad CRF (18/23/28 o deslizador 14–35), preset de codificación, audio AAC con bitrate (96–320 kbps) o sin audio. Al confirmar se elige el archivo de destino (con la extensión del formato) y se muestra el progreso real; puedes cancelar en cualquier momento.
 6. **Proyecto:** *Guardar* (`Ctrl+S`) escribe un `.clipforge` (JSON legible); *Abrir* (`Ctrl+O`) lo carga y valida; *Nuevo* crea un proyecto vacío.
@@ -184,8 +185,8 @@ commands/ (IPC Tauri)  →  state/ (AppState)  →  models/ (dominio)   +   engi
 | `get_project` | — | `Project` |
 | `engine_status` | — | `EngineStatus` |
 | `import_media` | `{ path }` | `{ asset, project, thumbnail_warning }` |
-| `add_clip_to_timeline` | `{ assetId, trackKind? }` | `Project` |
-| `update_clip` | `{ clipId, patch }` (`trim_start`, `trim_end`, `speed`, `volume`, `muted`, `name`, `rotation`, `flip_h`, `flip_v`, `brightness`, `contrast`, `saturation`, `fade_in`, `fade_out`) | `Project` |
+| `add_clip_to_timeline` | `{ assetId, trackKind?, insertIndex?, timelineTime? }` | `Project` |
+| `update_clip` | `{ clipId, patch }` (`trim_start`, `trim_end`, `speed`, `volume`, `muted`, `name`, `rotation`, `flip_h`, `flip_v`, `brightness`, `contrast`, `saturation`, `fade_in`, `fade_out`, `overlay_start`, `overlay_x`, `overlay_y`, `overlay_scale`) | `Project` |
 | `remove_clip` | `{ clipId }` | `Project` |
 | `split_clip` | `{ clipId, timelineTime }` | `Project` |
 | `duplicate_clip` | `{ clipId }` | `Project` |
@@ -209,7 +210,8 @@ Tauri convierte los argumentos camelCase del frontend a los parámetros snake_ca
    - Entrada: `-ss <trim_start> -t <trim_end - trim_start> -i <archivo>`.
    - Video: `setpts=(PTS-STARTPTS)/speed`, rotación (`transpose`) y espejos (`hflip`/`vflip`), `fps=<fps>`, `scale=W:H:force_original_aspect_ratio=decrease:flags=lanczos`, `pad=W:H:(ow-iw)/2:(oh-ih)/2:color=black`, `setsar=1`; si hay ajustes de color, `eq=brightness=…:contrast=…:saturation=…`; fundidos `fade=t=in/out:st=…:d=…`; `format=yuv420p`.
    - Audio: `aresample=48000, asetpts=PTS-STARTPTS`, cadena de `atempo` (factores 0,5–2,0 encadenados, conserva el tono), `volume`, fundidos `afade`. Si el video no tiene audio se sintetiza silencio con `anullsrc` + `atrim`; si la exportación es **sin audio**, los segmentos son solo video.
-   - Mezcla de pista: con `mix_timeline_audio` activo, los clips de la pista *Audio* se procesan con `adelay` según su posición y se suman al audio de los videos con `amix` (`normalize=0`, duración del video) en la concatenación final, conservando el video por copia (`-c:v copy`).
+   - Mezcla de pista: con `mix_timeline_audio` activo, los clips de la pista *Audio* (y el audio de las superposiciones) se procesan con `adelay` según su posición y se suman al audio de los videos con `amix` (`normalize=0`, duración del video) en la concatenación final, conservando el video por copia (`-c:v copy`).
+   - Superposiciones: cada clip de la pista *Superposición* se renderiza aparte escalado a `overlay_scale` % del ancho (sin relleno), y la composición final encadena filtros `overlay` en la posición `overlay_x`/`overlay_y` con `setpts=PTS+inicio/TB`, codificando video y audio en una sola pasada.
    - Salida: `libx264` (H.264) o `libx265` (H.265, con `-tag:v hvc1`), `-preset <preset> -crf <crf> -pix_fmt yuv420p`; AAC `-b:a <bitrate>k -ar 48000 -ac 2`.
    - Progreso: `-progress pipe:1` → se lee `out_time_us` y se mapea al tramo **0–92 %**.
 4. **Concatenación** con el demuxer `concat` y `-c copy` en el contenedor elegido (`-f mp4`, `-f mov` o `-f matroska`); MP4/MOV llevan `-movflags +faststart` (**92–100 %** del progreso).
@@ -227,7 +229,7 @@ Es el JSON de `Project` con `serde_json::to_string_pretty`. Al abrir se comprueb
 ## Estado de verificación
 
 - ✅ **Frontend:** `npm run build` (`tsc --noEmit` con `strict`, `noUnusedLocals`, `noUnusedParameters` + `vite build`) pasa sin errores y genera `dist/`.
-- ✅ **Backend Rust:** `cargo check` sin errores; `cargo test` → **21/21 tests superados** (modelos de timeline, división, duplicado, fundidos, compatibilidad con JSON heredado, validación de ajustes y filtros de video/audio y cadenas `atempo`), incluida una exportación real MP4, otra con mezcla de pista de audio y otra MOV/HEVC + MKV sin audio con `CLIPFORGE_SLOW_TESTS=1`. Probado en Windows con Rust 1.101, Visual Studio Build Tools 2022 y FFmpeg 9.1 (build de Gyan).
+- ✅ **Backend Rust:** `cargo check` sin errores; `cargo test` → **29/29 tests superados** (modelos de timeline, división, duplicado, fundidos, compatibilidad con JSON heredado, volumen ±20 dB, pista de superposición, inserción por índice, validación de ajustes y filtros de video/audio y cadenas `atempo`), incluidas exportaciones reales MP4, con mezcla de pista de audio y con **superposición PiP + volumen a +20 dB**. Probado en Windows con Rust 1.101, Visual Studio Build Tools 2022 y FFmpeg 9.1 (build de Gyan).
 - ✅ **Configuración:** `tauri info` reconoce el proyecto (Tauri 2.13, plugin dialog 2.9, React + Vite, `frontendDist: ../dist`); la feature `protocol-asset` de Tauri está activada en `Cargo.toml` para servir miniaturas y videos al webview.
 - ✅ **Prueba real de la interfaz (WebView2 vía CDP):** con dos videos generados con FFmpeg (`1280×720` con audio y `480×640` sin audio) se importaron, añadieron al timeline y editaron desde la UI real: girar 90°, espejo H, brillo/contraste/saturación, fundido de salida, recorte, velocidad 2×, volumen/silencio, dividir con clic real, duplicar y eliminar; el diálogo de exportación mostró las 3/6/2/5/4/9/5 opciones y actualizó el resumen en vivo; Escape cerró sin tocar el proyecto. Sin errores de consola.
 - ✅ **Exportación real desde la app:** ajustes `MOV · H.264 · 4:5 (1080×1350) · 25 fps · CRF 24 · AAC 128 kbps` sobre el proyecto editado → `ffprobe` confirmó `1080×1350`, 25 fps, `h264` + `aac` 48 kHz estéreo, 4,56 s, 537 KB.
@@ -242,7 +244,7 @@ Es el JSON de `Project` con `serde_json::to_string_pretty`. Al abrir se comprueb
 - **La vista previa reproduce el clip seleccionado** y aplica sus efectos (rotación, espejo, color y fundidos), no la composición continua de todas las pistas; el cabezal se sincroniza con el timeline al hacer clic o al reproducir.
 - En la vista previa, la velocidad se aplica con `playbackRate` (el audio cambia de tono); la exportación usa `atempo`, que conserva el tono.
 - **Pipeline de exportación secuencial y por segmentos** (un FFmpeg por clip + concat sin recomprimir): es robusto y predecible, pero para proyectos largos conviene explorar render en paralelo, caché de segmentos, aceleración por hardware (`h264_nvenc`, `h264_videotoolbox`, `h264_qsv`) y una barra de progreso compuesta más fina.
-- **Transiciones encadenadas, subtítulos, texto, múltiples pistas de video y recortes con huecos** no forman parte de este MVP. Los efectos disponibles por clip son rotación, espejo, brillo/contraste/saturación y fundidos a negro.
+- **Transiciones encadenadas, subtítulos, texto y recortes con huecos** no forman parte de este MVP. Los efectos disponibles por clip son rotación, espejo, brillo/contraste/saturación y fundidos a negro. La pista de superposición (PiP) es la única pista visual adicional a la principal.
 - **El formato MOV/MKV usa los mismos códecs H.264/H.265 y AAC**; no hay códecs de audio alternativos (MP3, PCM) ni exportación por hardware (NVENC/QSV/VideoToolbox).
 - **FFmpeg debe estar instalado en el sistema** (o apuntado por variables de entorno); empaquetarlo como *sidecar* de Tauri queda como mejora.
 - Si se compila en macOS, el `icon.icns` ya está incluido; si se cambia el diseño, regenerar con `node scripts/make-icons.mjs` o `npm run tauri icon`.

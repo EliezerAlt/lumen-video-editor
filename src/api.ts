@@ -70,8 +70,18 @@ export const api = {
 
   importMedia: (path: string) => call<ImportResult>('import_media', { path }),
 
-  addClipToTimeline: (assetId: string, trackKind?: TrackKind) =>
-    call<Project>('add_clip_to_timeline', { assetId, trackKind: trackKind ?? null }),
+  addClipToTimeline: (
+    assetId: string,
+    trackKind?: TrackKind,
+    insertIndex?: number,
+    timelineTime?: number,
+  ) =>
+    call<Project>('add_clip_to_timeline', {
+      assetId,
+      trackKind: trackKind ?? null,
+      insertIndex: insertIndex ?? null,
+      timelineTime: timelineTime ?? null,
+    }),
 
   updateClip: (clipId: string, patch: ClipPatch) =>
     call<Project>('update_clip', { clipId, patch }),

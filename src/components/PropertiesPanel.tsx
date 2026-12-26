@@ -8,17 +8,23 @@ import {
   type ClipPatch,
   type MediaAsset,
   type Project,
+  type TrackKind,
 } from '../types';
 import {
   MIN_CLIP_DURATION,
+  MAX_VOLUME_DB,
+  MIN_VOLUME_DB,
   aspectDimensions,
   aspectOption,
   clamp,
   clipDuration,
   clipHasEffects,
+  dbToVolume,
   formatTime,
   normalizeRotation,
+  projectDuration,
   roundMs,
+  volumeToDb,
 } from '../utils';
 import {
   IconCopy,
@@ -37,6 +43,8 @@ interface PropertiesPanelProps {
   project: Project;
   clip: Clip | null;
   asset: MediaAsset | null;
+  /** Pista del clip seleccionado (`overlay` muestra los ajustes de superposición). */
+  trackKind?: TrackKind | null;
   busy: boolean;
   /** Devuelve `true` si el backend aceptó el cambio. */
   onPatchClip: (clipId: string, patch: ClipPatch) => Promise<boolean>;
@@ -61,11 +69,16 @@ const SPEED_MAX = 10;
 const SPEED_SLIDER_MAX = 4;
 const SPEED_PRESETS = [0.1, 0.25, 0.5, 1, 1.5, 2, 4, 8];
 
-function percentToDb(percent: number): string {
-  if (percent <= 0) return '-∞ dB';
-  const db = 20 * Math.log10(percent / 100);
-  const rounded = Math.round(db * 10) / 10;
-  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)}dB`;
+/** Redondea un valor en dB a una décima dentro de `[-20, +20]`. */
+function clampDb(value: number): number {
+  const safe = Number.isFinite(value) ? value : 0;
+  return clamp(Math.round(safe * 10) / 10, MIN_VOLUME_DB, MAX_VOLUME_DB);
+}
+
+/** Etiqueta de un valor en dB ya redondeado (`+6.0 dB`, `-20.0 dB`). */
+function formatDb(db: number): string {
+  const rounded = clampDb(db);
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)} dB`;
 }
 
 function useDraft<T>(key: string, source: T): [T, (next: T) => void, () => void] {
@@ -104,6 +117,7 @@ export default function PropertiesPanel({
   project,
   clip,
   asset,
+  trackKind,
   busy,
   onPatchClip,
   onDuplicate,
@@ -133,9 +147,22 @@ export default function PropertiesPanel({
     speedKey,
     clip ? clamp(clip.speed, SPEED_MIN, SPEED_MAX) : 1,
   );
-  const [volume, setVolume, resetVolume] = useDraft(
+  const [volumeDb, setVolumeDb, resetVolumeDb] = useDraft(
     volumeKey,
-    clip ? Math.round(clip.volume * 100) : 100,
+    clip ? (clip.volume > 0 ? clampDb(volumeToDb(clip.volume)) : MIN_VOLUME_DB) : 0,
+  );
+  const overlayKey = clip
+    ? `${clip.id}:${clip.overlay_x}:${clip.overlay_y}:${clip.overlay_scale}:${clip.overlay_start}`
+    : 'none';
+  const [overlayX, setOverlayX, resetOverlayX] = useDraft(overlayKey, clip?.overlay_x ?? 75);
+  const [overlayY, setOverlayY, resetOverlayY] = useDraft(overlayKey, clip?.overlay_y ?? 75);
+  const [overlayScale, setOverlayScale, resetOverlayScale] = useDraft(
+    overlayKey,
+    clip?.overlay_scale ?? 30,
+  );
+  const [overlayStart, setOverlayStart, resetOverlayStart] = useDraft(
+    overlayKey,
+    clip?.overlay_start ?? 0,
   );
   const [brightness, setBrightness, resetBrightness] = useDraft(
     brightnessKey,
@@ -177,13 +204,52 @@ export default function PropertiesPanel({
     resetSpeed();
   };
 
-  const commitVolume = async () => {
+  const commitVolume = async (explicitDb?: number) => {
     if (!clip) return;
-    const percent = Math.round(volume);
-    if (Math.abs(percent / 100 - clip.volume) > 1e-4) {
-      await onPatchClip(clip.id, { volume: percent / 100 });
+    const db = clampDb(
+      typeof explicitDb === 'number' && Number.isFinite(explicitDb) ? explicitDb : volumeDb,
+    );
+    const linear = dbToVolume(db);
+    if (Math.abs(linear - clip.volume) > 1e-4) {
+      await onPatchClip(clip.id, { volume: linear });
     }
-    resetVolume();
+    resetVolumeDb();
+  };
+
+  const commitOverlayX = async (explicit?: number) => {
+    if (!clip || trackKind !== 'overlay') return;
+    const value = clamp(Math.round((explicit ?? overlayX) * 10) / 10, 0, 100);
+    if (Math.abs(value - clip.overlay_x) > 1e-4) {
+      await onPatchClip(clip.id, { overlay_x: value });
+    }
+    resetOverlayX();
+  };
+
+  const commitOverlayY = async (explicit?: number) => {
+    if (!clip || trackKind !== 'overlay') return;
+    const value = clamp(Math.round((explicit ?? overlayY) * 10) / 10, 0, 100);
+    if (Math.abs(value - clip.overlay_y) > 1e-4) {
+      await onPatchClip(clip.id, { overlay_y: value });
+    }
+    resetOverlayY();
+  };
+
+  const commitOverlayScale = async (explicit?: number) => {
+    if (!clip || trackKind !== 'overlay') return;
+    const value = clamp(Math.round((explicit ?? overlayScale) * 10) / 10, 5, 100);
+    if (Math.abs(value - clip.overlay_scale) > 1e-4) {
+      await onPatchClip(clip.id, { overlay_scale: value });
+    }
+    resetOverlayScale();
+  };
+
+  const commitOverlayStart = async (explicit?: number) => {
+    if (!clip || trackKind !== 'overlay') return;
+    const value = Math.max(0, roundMs(explicit ?? overlayStart));
+    if (Math.abs(value - clip.overlay_start) > 1e-4) {
+      await onPatchClip(clip.id, { overlay_start: value });
+    }
+    resetOverlayStart();
   };
 
   const commitBrightness = async () => {
@@ -265,6 +331,7 @@ export default function PropertiesPanel({
     QUALITY_PRESETS.find((option) => option.value === project.export.crf)?.label ??
     `CRF ${project.export.crf}`;
   const audioBitrate = project.export.audio_bitrate;
+  const overlayMaxStart = Math.max(10, projectDuration(project));
 
   return (
     <aside className="properties">
@@ -341,6 +408,124 @@ export default function PropertiesPanel({
           </div>
         ) : (
           <>
+            {trackKind === 'overlay' && (
+              <Section
+                title="Superposición (PiP)"
+                aside={<span className="chip chip-on">Sobre el video</span>}
+              >
+                <label className="field">
+                  <div className="field-head">
+                    <span>Inicio en el timeline</span>
+                    <output className="cap-value-box">
+                      {formatTime(clamp(overlayStart, 0, overlayMaxStart), true)}
+                    </output>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={overlayMaxStart}
+                    step={0.05}
+                    value={clamp(overlayStart, 0, overlayMaxStart)}
+                    disabled={busy}
+                    onChange={(event) => setOverlayStart(Number(event.target.value))}
+                    onPointerUp={(event) =>
+                      void commitOverlayStart(Number(event.currentTarget.value))
+                    }
+                    onKeyUp={(event) => void commitOverlayStart(Number(event.currentTarget.value))}
+                    aria-label="Inicio de la superposición"
+                  />
+                </label>
+                <label className="field">
+                  <div className="field-head">
+                    <span>Posición horizontal</span>
+                    <output className="cap-value-box">{Math.round(overlayX)}%</output>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={clamp(overlayX, 0, 100)}
+                    disabled={busy}
+                    onChange={(event) => setOverlayX(Number(event.target.value))}
+                    onPointerUp={(event) =>
+                      void commitOverlayX(Number(event.currentTarget.value))
+                    }
+                    onKeyUp={(event) => void commitOverlayX(Number(event.currentTarget.value))}
+                    aria-label="Posición horizontal de la superposición"
+                  />
+                </label>
+                <label className="field">
+                  <div className="field-head">
+                    <span>Posición vertical</span>
+                    <output className="cap-value-box">{Math.round(overlayY)}%</output>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={clamp(overlayY, 0, 100)}
+                    disabled={busy}
+                    onChange={(event) => setOverlayY(Number(event.target.value))}
+                    onPointerUp={(event) =>
+                      void commitOverlayY(Number(event.currentTarget.value))
+                    }
+                    onKeyUp={(event) => void commitOverlayY(Number(event.currentTarget.value))}
+                    aria-label="Posición vertical de la superposición"
+                  />
+                </label>
+                <label className="field">
+                  <div className="field-head">
+                    <span>Tamaño (ancho del cuadro)</span>
+                    <output className="cap-value-box">{Math.round(overlayScale)}%</output>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={100}
+                    step={1}
+                    value={clamp(overlayScale, 5, 100)}
+                    disabled={busy}
+                    onChange={(event) => setOverlayScale(Number(event.target.value))}
+                    onPointerUp={(event) =>
+                      void commitOverlayScale(Number(event.currentTarget.value))
+                    }
+                    onKeyUp={(event) =>
+                      void commitOverlayScale(Number(event.currentTarget.value))
+                    }
+                    aria-label="Tamaño de la superposición"
+                  />
+                </label>
+                <div className="chip-row">
+                  {[
+                    { label: '↖', x: 18, y: 18 },
+                    { label: '↗', x: 82, y: 18 },
+                    { label: 'Centro', x: 50, y: 50 },
+                    { label: '↙', x: 18, y: 82 },
+                    { label: '↘', x: 82, y: 82 },
+                  ].map((spot) => (
+                    <button
+                      key={spot.label}
+                      type="button"
+                      className="chip-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void onPatchClip(clip.id, { overlay_x: spot.x, overlay_y: spot.y })
+                      }
+                      title={`Colocar en ${spot.label} (${spot.x}% / ${spot.y}%)`}
+                    >
+                      {spot.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="field-note">
+                  El video se superpone al de la pista principal en la posición y tamaño
+                  indicados (% del cuadro).
+                </p>
+              </Section>
+            )}
+
             {tab === 'video' && (
               <>
                 <Section
@@ -564,22 +749,46 @@ export default function PropertiesPanel({
                     >
                       <label className="field">
                         <div className="field-head">
-                          <span>Volumen</span>
+                          <span>Volumen (-20 a +20 dB)</span>
                           <output className="cap-value-box">
-                            {clip.muted ? '-∞ dB' : percentToDb(volume)}
+                            {clip.muted
+                              ? '-∞ dB'
+                              : clip.volume <= 0 && volumeDb <= MIN_VOLUME_DB
+                                ? '-∞ dB'
+                                : formatDb(volumeDb)}
                           </output>
                         </div>
                         <input
                           type="range"
-                          min={0}
-                          max={200}
-                          step={1}
-                          value={clip.muted ? 0 : volume}
+                          min={MIN_VOLUME_DB}
+                          max={MAX_VOLUME_DB}
+                          step={0.5}
+                          value={clampDb(volumeDb)}
                           disabled={busy || clip.muted || !asset.has_audio}
-                          onChange={(event) => setVolume(Number(event.target.value))}
-                          onPointerUp={() => void commitVolume()}
-                          onKeyUp={() => void commitVolume()}
+                          onChange={(event) => setVolumeDb(clampDb(Number(event.target.value)))}
+                          onPointerUp={(event) =>
+                            void commitVolume(Number(event.currentTarget.value))
+                          }
+                          onTouchEnd={(event) =>
+                            void commitVolume(Number(event.currentTarget.value))
+                          }
+                          onKeyUp={(event) => void commitVolume(Number(event.currentTarget.value))}
+                          onBlur={(event) => void commitVolume(Number(event.currentTarget.value))}
+                          aria-label="Volumen en decibelios"
                         />
+                        <div className="field-head">
+                          <span className="muted small">−20 dB</span>
+                          <button
+                            type="button"
+                            className="link-btn"
+                            disabled={busy || Math.abs(clip.volume - 1) < 1e-4}
+                            onClick={() => void onPatchClip(clip.id, { volume: 1 })}
+                            title="Restablecer volumen original (0 dB)"
+                          >
+                            0 dB
+                          </button>
+                          <span className="muted small">+20 dB</span>
+                        </div>
                       </label>
 
                       <label className="field">
