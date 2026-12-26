@@ -61,6 +61,7 @@ pub fn run() {
             commands::project::save_project,
             commands::project::open_project,
             commands::project::new_project,
+            commands::system::open_external_url,
         ])
         .run(tauri::generate_context!());
 

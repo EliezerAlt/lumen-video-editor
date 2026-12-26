@@ -10,9 +10,10 @@ export interface UpdateInfo {
 interface UpdateModalProps {
   update: UpdateInfo;
   onClose: () => void;
+  onUpdateNow: () => void;
 }
 
-export default function UpdateModal({ update, onClose }: UpdateModalProps) {
+export default function UpdateModal({ update, onClose, onUpdateNow }: UpdateModalProps) {
   return (
     <div
       className="modal-backdrop"
@@ -71,16 +72,15 @@ export default function UpdateModal({ update, onClose }: UpdateModalProps) {
           <button type="button" className="btn btn-secondary" style={{ flex: 1 }} onClick={onClose}>
             Más tarde
           </button>
-          <a
-            href={update.downloadUrl}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
             className="btn btn-primary"
-            style={{ flex: 1, textDecoration: 'none' }}
+            style={{ flex: 1 }}
+            onClick={onUpdateNow}
           >
             <IconDownload size={15} />
             Actualizar ahora
-          </a>
+          </button>
         </div>
       </div>
     </div>

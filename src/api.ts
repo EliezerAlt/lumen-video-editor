@@ -114,6 +114,9 @@ export const api = {
 
   newProject: () => call<Project>('new_project'),
 
+  /** Abre una URL http(s) en el navegador predeterminado del sistema. */
+  openExternalUrl: (url: string) => call<void>('open_external_url', { url }),
+
   /** Suscribe un handler a los eventos de progreso de exportación. */
   onExportProgress: (handler: (progress: ExportProgress) => void): Promise<UnlistenFn> =>
     listen<ExportProgress>(EXPORT_PROGRESS_EVENT, (event) => handler(event.payload)),

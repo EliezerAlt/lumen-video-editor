@@ -13,7 +13,7 @@ import PropertiesPanel from './components/PropertiesPanel';
 import Timeline from './components/Timeline';
 import TopBar from './components/TopBar';
 import UpdateModal, { type UpdateInfo } from './components/UpdateModal';
-import { checkForUpdate, dismissUpdate } from './update';
+import { checkForUpdate, dismissUpdate, getAppVersion, isUpdateDismissed } from './update';
 import type {
   AspectRatio,
   ClipPatch,
@@ -74,7 +74,9 @@ export default function App() {
   const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
 
   // El cabezal también vive en un ref para leerlo desde callbacks/efectos sin closures obsoletos.
   const playheadRef = useRef(playhead);
@@ -137,17 +139,49 @@ export default function App() {
     };
   }, [reportError]);
 
-  // Busca actualizaciones publicadas en GitHub al arrancar (silencioso si no hay red).
+  // Versión instalada (se muestra en la pantalla de inicio).
   useEffect(() => {
     let disposed = false;
     void (async () => {
-      const info = await checkForUpdate();
-      if (!disposed && info) setUpdateInfo(info);
+      const version = await getAppVersion();
+      if (!disposed && version) setAppVersion(version);
     })();
     return () => {
       disposed = true;
     };
   }, []);
+
+  // Busca actualizaciones publicadas en GitHub en cada inicio (silencioso sin red).
+  // Si el usuario pospuso esa versión, no se reabre el modal, pero el botón
+  // «Actualizar ahora» sigue visible hasta instalar la nueva versión.
+  useEffect(() => {
+    let disposed = false;
+    void (async () => {
+      const info = await checkForUpdate();
+      if (disposed || !info) return;
+      setUpdateInfo(info);
+      if (!isUpdateDismissed(info.latestVersion)) setUpdateModalOpen(true);
+    })();
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  // «Actualizar ahora»: abre la descarga del instalador en el navegador del
+  // sistema (en el WebView un enlace target="_blank" no funciona de forma fiable).
+  const handleUpdateNow = useCallback(async () => {
+    if (!updateInfo) return;
+    try {
+      await api.openExternalUrl(updateInfo.downloadUrl);
+      setUpdateModalOpen(false);
+      showToast(
+        'info',
+        `Abriendo la descarga de Lumen Video Editor v${updateInfo.latestVersion} en el navegador…`,
+      );
+    } catch (error) {
+      reportError(error);
+    }
+  }, [updateInfo, showToast, reportError]);
 
   useEffect(() => {
     const onAddText = (event: Event) => {
@@ -774,6 +808,9 @@ export default function App() {
       <HomeScreen
         projects={recentProjects}
         account={account}
+        version={appVersion}
+        updateInfo={updateInfo}
+        onUpdateNow={() => void handleUpdateNow()}
         onCreateProject={() => setView('editor')}
         onOpenFile={() => {
           void handleOpenProject().then(() => setView('editor'));
@@ -987,12 +1024,13 @@ export default function App() {
         />
       )}
 
-      {updateInfo && (
+      {updateInfo && updateModalOpen && (
         <UpdateModal
           update={updateInfo}
+          onUpdateNow={() => void handleUpdateNow()}
           onClose={() => {
             dismissUpdate(updateInfo.latestVersion);
-            setUpdateInfo(null);
+            setUpdateModalOpen(false);
           }}
         />
       )}

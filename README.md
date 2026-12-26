@@ -4,14 +4,14 @@
 
 ## Descargar
 
-Instaladores para Windows x64 en **[Releases v1.0.3](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.3)**:
+Instaladores para Windows x64 en **[Releases v1.0.4](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.4)**:
 
-- `Lumen.Video.Editor_1.0.3_x64-setup.exe` (recomendado, NSIS)
-- `Lumen.Video.Editor_1.0.3_x64_en-US.msi` (MSI)
+- `Lumen.Video.Editor_1.0.4_x64-setup.exe` (recomendado, NSIS)
+- `Lumen.Video.Editor_1.0.4_x64_en-US.msi` (MSI)
 
 Ambos incluyen FFmpeg y FFprobe; no hace falta instalarlos aparte. El instalador no está firmado: si SmartScreen avisa, elige «Más información» > «Ejecutar de todas formas».
 
-La app consulta al arrancar la última release de GitHub y, si hay una versión más nueva, muestra un aviso con las notas y un botón para descargar el instalador. Si no hay conexión, la comprobación falla en silencio.
+La app consulta la última release de GitHub en cada inicio. Si hay una versión más nueva muestra el aviso con las notas; al pulsar «Actualizar ahora» abre la descarga del instalador en el navegador del sistema. Si se elige «Más tarde», el botón «Actualizar ahora» queda visible en la pantalla de inicio, encima de la versión instalada, hasta que se instale la nueva versión. Si no hay conexión, la comprobación falla en silencio.
 
 Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen (−20 a +20 dB), aplica rotación, espejo, color y fundidos, superpone videos (picture-in-picture) sobre el video principal, mezcla la pista de audio del timeline con el audio de los clips, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio, mezcla de pista y sin audio) con progreso real y cancelación.
 
@@ -51,7 +51,7 @@ CapCup pro/
 │       ├── PropertiesPanel.tsx     # Clip, recorte, velocidad, transformar, color, fundidos, audio y resumen de exportación
 │       ├── ExportDialog.tsx        # Diálogo de configuración de exportación (formato, aspecto, códec, fps, calidad, audio)
 │       ├── ExportOverlay.tsx       # Diálogo modal de progreso de exportación con cancelar
-│       ├── UpdateModal.tsx         # Aviso de nueva versión con enlace de descarga
+│       ├── UpdateModal.tsx         # Aviso de nueva versión con botón «Actualizar ahora»
 │       └── Icons.tsx               # Iconos SVG inline
 └── src-tauri/                      # Backend Tauri/Rust
     ├── Cargo.toml
@@ -68,7 +68,7 @@ CapCup pro/
     │   └── icon.icns
     └── src/
         ├── main.rs                 # Binario de escritorio → clipforge_lib::run()
-        ├── lib.rs                  # Builder de Tauri, estado y registro de los 17 comandos
+        ├── lib.rs                  # Builder de Tauri, estado y registro de los comandos
         ├── error.rs                # AppError tipado → { code, message }
         ├── models/
         │   ├── mod.rs
@@ -81,7 +81,8 @@ CapCup pro/
         └── commands/
             ├── mod.rs
             ├── media.rs            # Importación, timeline, ajustes, exportación/cancelación
-            └── project.rs          # Guardar / abrir / nuevo proyecto (.clipforge)
+            ├── project.rs          # Guardar / abrir / nuevo proyecto (.clipforge)
+            └── system.rs           # Abrir URLs externas en el navegador del sistema
 ```
 
 ---
@@ -229,7 +230,7 @@ Es el JSON de `Project` con `serde_json::to_string_pretty`. Al abrir se comprueb
 ## Estado de verificación
 
 - ✅ **Frontend:** `npm run build` (`tsc --noEmit` con `strict`, `noUnusedLocals`, `noUnusedParameters` + `vite build`) pasa sin errores y genera `dist/`.
-- ✅ **Backend Rust:** `cargo check` sin errores; `cargo test` → **29/29 tests superados** (modelos de timeline, división, duplicado, fundidos, compatibilidad con JSON heredado, volumen ±20 dB, pista de superposición, inserción por índice, validación de ajustes y filtros de video/audio y cadenas `atempo`), incluidas exportaciones reales MP4, con mezcla de pista de audio y con **superposición PiP + volumen a +20 dB**. Probado en Windows con Rust 1.101, Visual Studio Build Tools 2022 y FFmpeg 9.1 (build de Gyan).
+- ✅ **Backend Rust:** `cargo check` sin errores; `cargo test` → **31/31 tests superados** (modelos de timeline, división, duplicado, fundidos, compatibilidad con JSON heredado, volumen ±20 dB, pista de superposición, inserción por índice, validación de ajustes y filtros de video/audio y cadenas `atempo`), incluidas exportaciones reales MP4, con mezcla de pista de audio y con **superposición PiP + volumen a +20 dB**. Probado en Windows con Rust 1.101, Visual Studio Build Tools 2022 y FFmpeg 9.1 (build de Gyan).
 - ✅ **Configuración:** `tauri info` reconoce el proyecto (Tauri 2.13, plugin dialog 2.9, React + Vite, `frontendDist: ../dist`); la feature `protocol-asset` de Tauri está activada en `Cargo.toml` para servir miniaturas y videos al webview.
 - ✅ **Prueba real de la interfaz (WebView2 vía CDP):** con dos videos generados con FFmpeg (`1280×720` con audio y `480×640` sin audio) se importaron, añadieron al timeline y editaron desde la UI real: girar 90°, espejo H, brillo/contraste/saturación, fundido de salida, recorte, velocidad 2×, volumen/silencio, dividir con clic real, duplicar y eliminar; el diálogo de exportación mostró las 3/6/2/5/4/9/5 opciones y actualizó el resumen en vivo; Escape cerró sin tocar el proyecto. Sin errores de consola.
 - ✅ **Exportación real desde la app:** ajustes `MOV · H.264 · 4:5 (1080×1350) · 25 fps · CRF 24 · AAC 128 kbps` sobre el proyecto editado → `ffprobe` confirmó `1080×1350`, 25 fps, `h264` + `aac` 48 kHz estéreo, 4,56 s, 537 KB.

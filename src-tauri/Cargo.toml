@@ -1,6 +1,6 @@
 [package]
 name = "clipforge"
-version = "1.0.3"
+version = "1.0.4"
 description = "Lumen Video Editor — editor de video ligero, rápido y multiplataforma (cortes ágiles + exportación 9:16 / 16:9)"
 authors = ["EliezerAlt"]
 edition = "2021"

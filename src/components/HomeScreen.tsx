@@ -1,12 +1,18 @@
 import { useState } from 'react';
 import lumenLogo from '../assets/lumen-logo.jpg';
 import type { LocalAccount, SavedProjectMeta } from './ProjectsModal';
+import type { UpdateInfo } from './UpdateModal';
 import { formatTime } from '../utils';
-import { IconPlus, IconTrash } from './Icons';
+import { IconDownload, IconPlus, IconTrash } from './Icons';
 
 interface HomeScreenProps {
   projects: SavedProjectMeta[];
   account: LocalAccount | null;
+  /** Versión instalada que se muestra en la parte inferior de la barra lateral. */
+  version?: string | null;
+  /** Actualización pendiente (si existe, se ofrece el botón «Actualizar ahora»). */
+  updateInfo?: UpdateInfo | null;
+  onUpdateNow?: () => void;
   onCreateProject: () => void;
   onOpenRecent: (path: string) => void;
   onDeleteRecent: (path: string) => void;
@@ -18,6 +24,9 @@ interface HomeScreenProps {
 export default function HomeScreen({
   projects,
   account,
+  version,
+  updateInfo,
+  onUpdateNow,
   onCreateProject,
   onOpenRecent,
   onDeleteRecent,
@@ -129,6 +138,20 @@ export default function HomeScreen({
         <button type="button" className="btn btn-ghost btn-block btn-sm" onClick={onOpenFile}>
           Abrir archivo (.clipforge)
         </button>
+        {updateInfo && onUpdateNow && (
+          <button
+            type="button"
+            className="btn btn-primary btn-block btn-sm home-update-btn"
+            onClick={onUpdateNow}
+            title={`Descargar e instalar Lumen Video Editor v${updateInfo.latestVersion}`}
+          >
+            <IconDownload size={14} />
+            Actualizar ahora
+          </button>
+        )}
+        <div className="home-version" title="Versión instalada de Lumen Video Editor">
+          {version ? `Versión ${version}` : 'Versión …'}
+        </div>
       </aside>
 
       <main className="home-main">

@@ -31,7 +31,16 @@ interface GitHubRelease {
   assets?: Array<{ name?: string; browser_download_url?: string }>;
 }
 
-/** Recuerda que el usuario pospuso una versión concreta para no volver a avisar. */
+/** Versión instalada de la aplicación (null si no se puede consultar). */
+export async function getAppVersion(): Promise<string | null> {
+  try {
+    return await getVersion();
+  } catch {
+    return null;
+  }
+}
+
+/** Recuerda que el usuario pospuso una versión concreta («Actualizar más tarde»). */
 export function dismissUpdate(version: string): void {
   try {
     localStorage.setItem(DISMISSED_KEY, version);
@@ -40,7 +49,8 @@ export function dismissUpdate(version: string): void {
   }
 }
 
-function isDismissed(version: string): boolean {
+/** Indica si el usuario pospuso el aviso modal para esa versión concreta. */
+export function isUpdateDismissed(version: string): boolean {
   try {
     return localStorage.getItem(DISMISSED_KEY) === version;
   } catch {
@@ -48,10 +58,21 @@ function isDismissed(version: string): boolean {
   }
 }
 
+function clearDismissedUpdate(): void {
+  try {
+    localStorage.removeItem(DISMISSED_KEY);
+  } catch {
+    // Sin almacenamiento local: nada que limpiar.
+  }
+}
+
 /**
  * Consulta la última release publicada en GitHub y devuelve la información de
  * actualización si es más nueva que la versión instalada. Cualquier fallo de
  * red o de la API se ignora: la app debe seguir funcionando sin conexión.
+ *
+ * Devuelve la actualización aunque el usuario la haya pospuesto: el inicio
+ * seguirá ofreciendo el botón «Actualizar ahora» hasta que se instale.
  */
 export async function checkForUpdate(): Promise<UpdateInfo | null> {
   try {
@@ -63,8 +84,11 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
     if (!response.ok) return null;
     const release = (await response.json()) as GitHubRelease;
     const latestVersion = String(release.tag_name ?? '').replace(/^v/i, '');
-    if (!latestVersion || compareVersions(latestVersion, currentVersion) <= 0) return null;
-    if (isDismissed(latestVersion)) return null;
+    if (!latestVersion || compareVersions(latestVersion, currentVersion) <= 0) {
+      // Ya está actualizado: cualquier aviso pospuesto de versiones anteriores sobra.
+      clearDismissedUpdate();
+      return null;
+    }
 
     const assets = Array.isArray(release.assets) ? release.assets : [];
     const setup =

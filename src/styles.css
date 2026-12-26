@@ -2881,6 +2881,19 @@ input[type='range']::-moz-range-thumb {
   color: var(--text);
 }
 
+.home-update-btn {
+  justify-content: center;
+}
+
+.home-version {
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+
 .home-main {
   display: flex;
   flex-direction: column;
