@@ -4,10 +4,10 @@
 
 ## Descargar
 
-Instaladores para Windows x64 en **[Releases v1.0.1](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.1)**:
+Instaladores para Windows x64 en **[Releases v1.0.2](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.2)**:
 
-- `Lumen.Video.Editor_1.0.1_x64-setup.exe` (recomendado, NSIS)
-- `Lumen.Video.Editor_1.0.1_x64_en-US.msi` (MSI)
+- `Lumen.Video.Editor_1.0.2_x64-setup.exe` (recomendado, NSIS)
+- `Lumen.Video.Editor_1.0.2_x64_en-US.msi` (MSI)
 
 Ambos incluyen FFmpeg y FFprobe; no hace falta instalarlos aparte. El instalador no está firmado: si SmartScreen avisa, elige «Más información» > «Ejecutar de todas formas».
 
