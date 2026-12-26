@@ -346,10 +346,11 @@ pub async fn export_project(
     });
 
     let request = ExportRequest {
-        project,
+        project: project.clone(),
         output_path: PathBuf::from(output_path),
         progress,
         cancel,
+        mix_timeline_audio: project.export.mix_timeline_audio,
     };
 
     engine.export(request).await

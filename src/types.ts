@@ -74,6 +74,7 @@ export interface ExportSettings {
   /** Bitrate del audio AAC en kbps. */
   audio_bitrate: number;
   include_audio: boolean;
+  mix_timeline_audio: boolean;
 }
 
 export interface Project {
@@ -115,6 +116,7 @@ export interface ExportSettingsPatch {
   codec?: VideoCodec;
   audio_bitrate?: number;
   include_audio?: boolean;
+  mix_timeline_audio?: boolean;
 }
 
 export interface ImportResult {

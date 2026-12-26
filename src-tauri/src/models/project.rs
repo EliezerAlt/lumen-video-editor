@@ -684,6 +684,7 @@ pub struct ExportSettings {
     pub audio_bitrate: u32,
     /// Si es `false`, el video exportado no lleva pista de audio.
     pub include_audio: bool,
+    pub mix_timeline_audio: bool,
 }
 
 impl Default for ExportSettings {
@@ -697,6 +698,7 @@ impl Default for ExportSettings {
             codec: VideoCodec::H264,
             audio_bitrate: 192,
             include_audio: true,
+            mix_timeline_audio: true,
         }
     }
 }
@@ -753,6 +755,7 @@ pub struct ExportSettingsPatch {
     pub codec: Option<VideoCodec>,
     pub audio_bitrate: Option<u32>,
     pub include_audio: Option<bool>,
+    pub mix_timeline_audio: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1632,6 +1635,7 @@ mod tests {
                 codec: Some(VideoCodec::Hevc),
                 audio_bitrate: Some(256),
                 include_audio: Some(false),
+                mix_timeline_audio: Some(false),
             })
             .expect("ajustes válidos");
         assert_eq!(project.export.aspect, AspectRatio::Square);

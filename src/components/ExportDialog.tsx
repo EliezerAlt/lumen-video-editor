@@ -309,6 +309,25 @@ export default function ExportDialog({ settings, duration, onConfirm, onClose }:
                   {draft.include_audio ? 'Incluido' : 'Sin audio'}
                 </button>
               </div>
+              <div className="export-section-head">
+                <span>Mezclar pista de audio del timeline</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={draft.mix_timeline_audio}
+                  className={`switch ${draft.mix_timeline_audio ? 'on' : ''}`}
+                  disabled={!draft.include_audio}
+                  onClick={() => patch({ mix_timeline_audio: !draft.mix_timeline_audio })}
+                  title={
+                    draft.mix_timeline_audio
+                      ? 'Exportar solo con el audio de los clips'
+                      : 'Mezclar la pista de audio del timeline con el audio de los clips'
+                  }
+                >
+                  <span />
+                  {draft.mix_timeline_audio ? 'Mezclando' : 'Sin mezclar'}
+                </button>
+              </div>
               <label className="field">
                 <div className="field-head">
                   <span>Bitrate del audio (AAC)</span>
@@ -328,7 +347,12 @@ export default function ExportDialog({ settings, duration, onConfirm, onClose }:
                   ))}
                 </select>
               </label>
-              <p className="field-note">Se usa el audio propio de cada clip (volumen, silencio y fundidos).</p>
+              <p className="field-note">
+                {draft.include_audio
+                  ? 'Se usa el audio propio de cada clip (volumen, silencio y fundidos).'
+                  : 'Sin pista de audio en la exportación'}
+                {draft.mix_timeline_audio && draft.include_audio ? ' · Se mezclará la pista de audio del timeline' : ''}
+              </p>
             </section>
           </div>
 

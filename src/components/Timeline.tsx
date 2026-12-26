@@ -495,7 +495,7 @@ export default function Timeline({
                     <div className="track-empty">
                       {track.kind === 'video'
                         ? 'Añade un video desde el panel de medios'
-                        : 'Añade música o efectos (solo vista previa: aún no se mezclan al exportar)'}
+                        : 'Añade música o efectos'}
                     </div>
                   )}
 

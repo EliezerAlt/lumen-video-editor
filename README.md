@@ -4,14 +4,14 @@
 
 ## Descargar
 
-Instaladores para Windows x64 en **[Releases v1.0.0](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.0)**:
+Instaladores para Windows x64 en **[Releases v1.0.1](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.1)**:
 
-- `Lumen.Video.Editor_1.0.0_x64-setup.exe` (recomendado, NSIS)
-- `Lumen.Video.Editor_1.0.0_x64_en-US.msi` (MSI)
+- `Lumen.Video.Editor_1.0.1_x64-setup.exe` (recomendado, NSIS)
+- `Lumen.Video.Editor_1.0.1_x64_en-US.msi` (MSI)
 
 Ambos incluyen FFmpeg y FFprobe; no hace falta instalarlos aparte. El instalador no está firmado: si SmartScreen avisa, elige «Más información» > «Ejecutar de todas formas».
 
-Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen, aplica rotación, espejo, color y fundidos, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio y sin audio) con progreso real y cancelación.
+Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen, aplica rotación, espejo, color y fundidos, mezcla la pista de audio del timeline con el audio de los clips, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio, mezcla de pista y sin audio) con progreso real y cancelación.
 
 - **Frontend:** React 19 + TypeScript + Vite (tema oscuro propio, sin librería de UI).
 - **Escritorio:** Tauri v2.
@@ -188,7 +188,7 @@ commands/ (IPC Tauri)  →  state/ (AppState)  →  models/ (dominio)   +   engi
 | `move_clip` | `{ clipId, targetIndex, targetKind? }` | `Project` |
 | `remove_asset` | `{ assetId }` | `Project` |
 | `set_aspect_ratio` | `{ aspect }` (`landscape` / `portrait` / `square` / `feed` / `classic` / `tall`) | `Project` |
-| `update_export_settings` | `{ patch }` (`aspect`, `fps`, `crf`, `preset`, `format`, `codec`, `audio_bitrate`, `include_audio`) | `Project` |
+| `update_export_settings` | `{ patch }` (`aspect`, `fps`, `crf`, `preset`, `format`, `codec`, `audio_bitrate`, `include_audio`, `mix_timeline_audio`) | `Project` |
 | `export_project` | `{ outputPath }` | `ExportResult` (y eventos `export://progress`) |
 | `cancel_export` | — | `null` |
 | `save_project` | `{ path }` | ruta final escrita |
@@ -205,6 +205,7 @@ Tauri convierte los argumentos camelCase del frontend a los parámetros snake_ca
    - Entrada: `-ss <trim_start> -t <trim_end - trim_start> -i <archivo>`.
    - Video: `setpts=(PTS-STARTPTS)/speed`, rotación (`transpose`) y espejos (`hflip`/`vflip`), `fps=<fps>`, `scale=W:H:force_original_aspect_ratio=decrease:flags=lanczos`, `pad=W:H:(ow-iw)/2:(oh-ih)/2:color=black`, `setsar=1`; si hay ajustes de color, `eq=brightness=…:contrast=…:saturation=…`; fundidos `fade=t=in/out:st=…:d=…`; `format=yuv420p`.
    - Audio: `aresample=48000, asetpts=PTS-STARTPTS`, cadena de `atempo` (factores 0,5–2,0 encadenados, conserva el tono), `volume`, fundidos `afade`. Si el video no tiene audio se sintetiza silencio con `anullsrc` + `atrim`; si la exportación es **sin audio**, los segmentos son solo video.
+   - Mezcla de pista: con `mix_timeline_audio` activo, los clips de la pista *Audio* se procesan con `adelay` según su posición y se suman al audio de los videos con `amix` (`normalize=0`, duración del video) en la concatenación final, conservando el video por copia (`-c:v copy`).
    - Salida: `libx264` (H.264) o `libx265` (H.265, con `-tag:v hvc1`), `-preset <preset> -crf <crf> -pix_fmt yuv420p`; AAC `-b:a <bitrate>k -ar 48000 -ac 2`.
    - Progreso: `-progress pipe:1` → se lee `out_time_us` y se mapea al tramo **0–92 %**.
 4. **Concatenación** con el demuxer `concat` y `-c copy` en el contenedor elegido (`-f mp4`, `-f mov` o `-f matroska`); MP4/MOV llevan `-movflags +faststart` (**92–100 %** del progreso).
@@ -222,7 +223,7 @@ Es el JSON de `Project` con `serde_json::to_string_pretty`. Al abrir se comprueb
 ## Estado de verificación
 
 - ✅ **Frontend:** `npm run build` (`tsc --noEmit` con `strict`, `noUnusedLocals`, `noUnusedParameters` + `vite build`) pasa sin errores y genera `dist/`.
-- ✅ **Backend Rust:** `cargo check` sin errores; `cargo test` → **20/20 tests superados** (modelos de timeline, división, duplicado, fundidos, compatibilidad con JSON heredado, validación de ajustes y filtros de video/audio y cadenas `atempo`), incluida una exportación real MP4 y otra MOV/HEVC + MKV sin audio con `CLIPFORGE_SLOW_TESTS=1`. Probado en Windows con Rust 1.101, Visual Studio Build Tools 2022 y FFmpeg 9.1 (build de Gyan).
+- ✅ **Backend Rust:** `cargo check` sin errores; `cargo test` → **21/21 tests superados** (modelos de timeline, división, duplicado, fundidos, compatibilidad con JSON heredado, validación de ajustes y filtros de video/audio y cadenas `atempo`), incluida una exportación real MP4, otra con mezcla de pista de audio y otra MOV/HEVC + MKV sin audio con `CLIPFORGE_SLOW_TESTS=1`. Probado en Windows con Rust 1.101, Visual Studio Build Tools 2022 y FFmpeg 9.1 (build de Gyan).
 - ✅ **Configuración:** `tauri info` reconoce el proyecto (Tauri 2.13, plugin dialog 2.9, React + Vite, `frontendDist: ../dist`); la feature `protocol-asset` de Tauri está activada en `Cargo.toml` para servir miniaturas y videos al webview.
 - ✅ **Prueba real de la interfaz (WebView2 vía CDP):** con dos videos generados con FFmpeg (`1280×720` con audio y `480×640` sin audio) se importaron, añadieron al timeline y editaron desde la UI real: girar 90°, espejo H, brillo/contraste/saturación, fundido de salida, recorte, velocidad 2×, volumen/silencio, dividir con clic real, duplicar y eliminar; el diálogo de exportación mostró las 3/6/2/5/4/9/5 opciones y actualizó el resumen en vivo; Escape cerró sin tocar el proyecto. Sin errores de consola.
 - ✅ **Exportación real desde la app:** ajustes `MOV · H.264 · 4:5 (1080×1350) · 25 fps · CRF 24 · AAC 128 kbps` sobre el proyecto editado → `ffprobe` confirmó `1080×1350`, 25 fps, `h264` + `aac` 48 kHz estéreo, 4,56 s, 537 KB.
@@ -233,7 +234,7 @@ Es el JSON de `Project` con `serde_json::to_string_pretty`. Al abrir se comprueb
 
 ## Limitaciones conocidas y próximos pasos
 
-- **La exportación usa solo la pista de video.** El audio propio de cada clip de video se recorta, acelera y mezcla con su volumen/silencio; la pista *Audio* del timeline (música/efectos) se puede añadir y previsualizar, pero todavía **no se mezcla en el archivo exportado**. Siguiente paso: renderizar la pista de audio como pista maestra (o mezclar con `amix` + `adelay`/`atrim`) antes de la concatenación final.
+- **La pista de audio se mezcla en la exportación** si *Mezclar pista de audio del timeline* está activo (por defecto). El audio propio de cada clip de video se recorta, acelera y mezcla con su volumen/silencio; los clips de la pista *Audio* (música/efectos) se suman con `amix` respetando su posición (`adelay`), velocidad, volumen, silencio y fundidos. La vista previa todavía no reproduce la pista de audio junto con el video.
 - **La vista previa reproduce el clip seleccionado** y aplica sus efectos (rotación, espejo, color y fundidos), no la composición continua de todas las pistas; el cabezal se sincroniza con el timeline al hacer clic o al reproducir.
 - En la vista previa, la velocidad se aplica con `playbackRate` (el audio cambia de tono); la exportación usa `atempo`, que conserva el tono.
 - **Pipeline de exportación secuencial y por segmentos** (un FFmpeg por clip + concat sin recomprimir): es robusto y predecible, pero para proyectos largos conviene explorar render en paralelo, caché de segmentos, aceleración por hardware (`h264_nvenc`, `h264_videotoolbox`, `h264_qsv`) y una barra de progreso compuesta más fina.

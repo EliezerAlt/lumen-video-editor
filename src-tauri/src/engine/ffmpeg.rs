@@ -392,6 +392,7 @@ struct RenderSpec {
     video_codec: VideoCodec,
     audio_bitrate: u32,
     include_audio: bool,
+    mix_timeline_audio: bool,
     output_format: OutputFormat,
 }
 
@@ -508,6 +509,34 @@ fn build_audio_filter(clip: &Clip) -> String {
         filters.push(format!("afade=t=out:st={start:.3}:d={:.3}", clip.fade_out));
     }
     filters.join(",")
+}
+
+/// Grafo `filter_complex` que mezcla el audio ya concatenado de los clips de video
+/// (`[0:a:0]`) con cada clip de la pista de audio, respetando su posición en el
+/// timeline (`adelay`), su velocidad, volumen y fundidos.
+fn build_timeline_mix_graph(audio_jobs: &[ExportJob]) -> String {
+    let mut graph = format!(
+        "[0:a:0]aresample={rate},asetpts=PTS-STARTPTS,\
+         aformat=sample_fmts=fltp:channel_layouts=stereo[base];",
+        rate = AUDIO_RATE
+    );
+    let mut labels = String::from("[base]");
+    for (index, job) in audio_jobs.iter().enumerate() {
+        let label = format!("a{}", index + 1);
+        let delay_ms = (job.clip.timeline_start.max(0.0) * 1000.0).round() as i64;
+        let chain = build_audio_filter(&job.clip);
+        graph.push_str(&format!(
+            "[{input}:a:0]{chain},adelay={delay_ms}:all=1,\
+             aformat=sample_fmts=fltp:channel_layouts=stereo[{label}];",
+            input = index + 1,
+        ));
+        labels.push_str(&format!("[{label}]"));
+    }
+    graph.push_str(&format!(
+        "{labels}amix=inputs={count}:duration=first:dropout_transition=0:normalize=0[mix]",
+        count = audio_jobs.len() + 1
+    ));
+    graph
 }
 
 /// Fuente de silencio de la duración exacta del clip en el timeline (para videos sin audio).
@@ -700,6 +729,7 @@ impl FfmpegEngine {
             output_path,
             progress,
             cancel,
+            ..
         } = request;
         let started = Instant::now();
 
@@ -719,6 +749,7 @@ impl FfmpegEngine {
             video_codec: project.export.codec,
             audio_bitrate: project.export.audio_bitrate,
             include_audio: project.export.include_audio,
+            mix_timeline_audio: project.export.mix_timeline_audio,
             output_format: project.export.format,
         };
 
@@ -768,6 +799,39 @@ impl FfmpegEngine {
             });
         }
 
+        // Clips de las pistas de audio que se mezclarán con el audio de los videos.
+        let mut audio_jobs: Vec<ExportJob> = Vec::new();
+        if spec.include_audio && spec.mix_timeline_audio {
+            for track in &project.tracks {
+                if track.kind != TrackKind::Audio || track.muted {
+                    continue;
+                }
+                for clip in &track.clips {
+                    if clip.muted {
+                        continue;
+                    }
+                    let asset = project.asset(&clip.asset_id).ok_or_else(|| {
+                        AppError::InvalidProject(format!(
+                            "El clip de audio '{}' referencia un recurso inexistente.",
+                            clip.name
+                        ))
+                    })?;
+                    if !asset.has_audio {
+                        continue;
+                    }
+                    let source = PathBuf::from(&asset.path);
+                    if !source.is_file() {
+                        return Err(AppError::FileNotFound(asset.path.clone()));
+                    }
+                    audio_jobs.push(ExportJob {
+                        clip: clip.clone(),
+                        source,
+                        has_audio: true,
+                    });
+                }
+            }
+        }
+
         let total_duration = video_track.duration();
         if !total_duration.is_finite() || total_duration <= 0.0 {
             return Err(AppError::InvalidProject(
@@ -808,6 +872,7 @@ impl FfmpegEngine {
                 .await?;
             self.concatenate(
                 &segments,
+                &audio_jobs,
                 &work_dir,
                 &output_path,
                 total_duration,
@@ -1006,6 +1071,7 @@ impl FfmpegEngine {
     async fn concatenate(
         &self,
         segments: &[PathBuf],
+        audio_jobs: &[ExportJob],
         work_dir: &Path,
         output_path: &Path,
         total_duration: f64,
@@ -1063,9 +1129,42 @@ impl FfmpegEngine {
             .arg("-safe")
             .arg("0")
             .arg("-i")
-            .arg("concat.txt")
-            .arg("-c")
-            .arg("copy");
+            .arg("concat.txt");
+
+        if audio_jobs.is_empty() {
+            // Sin pista de audio que mezclar: copia directa de los segmentos.
+            command.arg("-c").arg("copy");
+        } else {
+            // Cada clip de la pista de audio entra como una fuente adicional y se
+            // mezcla con el audio de los videos mediante `amix`.
+            for job in audio_jobs {
+                command
+                    .arg("-ss")
+                    .arg(format!("{:.3}", job.clip.trim_start))
+                    .arg("-t")
+                    .arg(format!("{:.3}", job.clip.source_duration()))
+                    .arg("-i")
+                    .arg(&job.source);
+            }
+            command
+                .arg("-filter_complex")
+                .arg(build_timeline_mix_graph(audio_jobs))
+                .arg("-map")
+                .arg("0:v:0")
+                .arg("-map")
+                .arg("[mix]")
+                .arg("-c:v")
+                .arg("copy")
+                .arg("-c:a")
+                .arg("aac")
+                .arg("-b:a")
+                .arg(format!("{}k", spec.audio_bitrate))
+                .arg("-ar")
+                .arg(AUDIO_RATE.to_string())
+                .arg("-ac")
+                .arg("2");
+        }
+
         if spec.video_codec == VideoCodec::Hevc && spec.output_format != OutputFormat::Mkv {
             command.arg("-tag:v").arg("hvc1");
         }
@@ -1156,6 +1255,7 @@ mod tests {
             video_codec: codec,
             audio_bitrate: 192,
             include_audio,
+            mix_timeline_audio: false,
             output_format: format,
         }
     }
@@ -1378,6 +1478,7 @@ mod tests {
                 output_path: output.clone(),
                 progress,
                 cancel: Arc::new(AtomicBool::new(false)),
+                mix_timeline_audio: false,
             })
             .await
             .expect("exportar MP4");
@@ -1393,6 +1494,61 @@ mod tests {
         assert!(
             (info.duration - 3.333).abs() < 0.35,
             "duración inesperada: {}",
+            info.duration
+        );
+    }
+
+    #[tokio::test]
+    async fn exports_mixing_timeline_audio_track() {
+        let engine = FfmpegEngine::new();
+        if !engine.status().await.is_ready() {
+            eprintln!("FFmpeg no disponible: prueba de exportación omitida");
+            return;
+        }
+        let dir = TempDir::new("export-mix");
+        let (engine, mut project) = sample_project(&engine, &dir.0).await;
+
+        // Pista de música sintética de 2 s añadida a la pista de audio.
+        let music = dir.0.join("music.wav");
+        assert!(
+            run_ffmpeg(
+                &engine,
+                &[
+                    "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=2",
+                    "-c:a", "pcm_s16le", music.to_str().unwrap(),
+                ],
+            )
+            .await,
+            "generar music.wav"
+        );
+        let audio_asset = engine.probe(&music).await.expect("probe music.wav");
+        assert_eq!(audio_asset.kind, MediaKind::Audio);
+        let audio_id = audio_asset.id.clone();
+        project.assets.push(audio_asset);
+        project
+            .add_clip_from_asset(&audio_id, None)
+            .expect("añadir clip de audio");
+
+        let output = dir.0.join("salida_mezclada.mp4");
+        let progress: ProgressCallback = Arc::new(|_update: ExportProgress| {});
+        engine
+            .export(ExportRequest {
+                project: project.clone(),
+                output_path: output.clone(),
+                progress,
+                cancel: Arc::new(AtomicBool::new(false)),
+                mix_timeline_audio: true,
+            })
+            .await
+            .expect("exportar MP4 con mezcla de audio");
+
+        let info = engine.probe(&output).await.expect("probe salida mezclada");
+        assert!(info.has_audio, "la salida mezclada debe conservar el audio");
+        assert_eq!(info.audio_codec.as_deref(), Some("aac"));
+        assert!(
+            (info.duration - 3.333).abs() < 0.4,
+            "duración inesperada tras mezclar: {}",
             info.duration
         );
     }
@@ -1430,6 +1586,7 @@ mod tests {
                 output_path: mov.clone(),
                 progress: progress.clone(),
                 cancel: Arc::new(AtomicBool::new(false)),
+                mix_timeline_audio: false,
             })
             .await
             .expect("exportar MOV HEVC");
@@ -1456,6 +1613,7 @@ mod tests {
                 output_path: mkv.clone(),
                 progress,
                 cancel: Arc::new(AtomicBool::new(false)),
+                mix_timeline_audio: false,
             })
             .await
             .expect("exportar MKV sin audio");

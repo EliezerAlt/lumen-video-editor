@@ -84,6 +84,8 @@ pub struct ExportRequest {
     pub progress: ProgressCallback,
     /// Flag cooperativo de cancelación.
     pub cancel: Arc<AtomicBool>,
+    /// Si se debe mezclar la pista de audio del timeline con el audio de los clips.
+    pub mix_timeline_audio: bool,
 }
 
 /// Contrato del motor multimedia.
