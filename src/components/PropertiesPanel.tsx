@@ -749,7 +749,7 @@ export default function PropertiesPanel({
                     >
                       <label className="field">
                         <div className="field-head">
-                          <span>Volumen (-20 a +20 dB)</span>
+                          <span>Volumen</span>
                           <output className="cap-value-box">
                             {clip.muted
                               ? '-∞ dB'

@@ -1718,7 +1718,9 @@ input[type='range']::-moz-range-thumb {
    Superposición de exportación
    -------------------------------------------------------------------------- */
 
-.overlay {
+/* El modal de exportación usa `.modal-overlay` para no chocar con la clase
+   `.overlay` de la pista de superposición de la timeline. */
+.modal-overlay {
   position: fixed;
   inset: 0;
   z-index: 50;

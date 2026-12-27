@@ -4,14 +4,16 @@
 
 ## Descargar
 
-Instaladores para Windows x64 en **[Releases v1.0.4](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.4)**:
+Instaladores para Windows x64 en **[Releases v1.0.5](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.5)**:
 
-- `Lumen.Video.Editor_1.0.4_x64-setup.exe` (recomendado, NSIS)
-- `Lumen.Video.Editor_1.0.4_x64_en-US.msi` (MSI)
+- `Lumen.Video.Editor_1.0.5_x64-setup.exe` (recomendado, NSIS)
+- `Lumen.Video.Editor_1.0.5_x64_en-US.msi` (MSI)
 
 Ambos incluyen FFmpeg y FFprobe; no hace falta instalarlos aparte. El instalador no está firmado: si SmartScreen avisa, elige «Más información» > «Ejecutar de todas formas».
 
 La app consulta la última release de GitHub en cada inicio. Si hay una versión más nueva muestra el aviso con las notas; al pulsar «Actualizar ahora» abre la descarga del instalador en el navegador del sistema. Si se elige «Más tarde», el botón «Actualizar ahora» queda visible en la pantalla de inicio, encima de la versión instalada, hasta que se instale la nueva versión. Si no hay conexión, la comprobación falla en silencio.
+
+**Novedades 1.0.5:** la vista previa vuelve a reproducir el audio del clip (el grafo de Web Audio carga el recurso con `crossOrigin="anonymous"`, compatible con el protocolo `asset` de Tauri), el deslizador de volumen aplica de verdad la ganancia de −20 a +20 dB, ajustar el volumen ya no provoca un salto en la reproducción, la etiqueta del panel muestra solo «Volumen» y se eliminó el recuadro flotante «Arrastra un video aquí para superponerlo (PiP)» (la pista *Superposición* vuelve a mostrarse en su sitio de la timeline; el choque de clases CSS con el modal de exportación está corregido).
 
 Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen (−20 a +20 dB), aplica rotación, espejo, color y fundidos, superpone videos (picture-in-picture) sobre el video principal, mezcla la pista de audio del timeline con el audio de los clips, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio, mezcla de pista y sin audio) con progreso real y cancelación.
 
@@ -233,6 +235,7 @@ Es el JSON de `Project` con `serde_json::to_string_pretty`. Al abrir se comprueb
 - ✅ **Backend Rust:** `cargo check` sin errores; `cargo test` → **31/31 tests superados** (modelos de timeline, división, duplicado, fundidos, compatibilidad con JSON heredado, volumen ±20 dB, pista de superposición, inserción por índice, validación de ajustes y filtros de video/audio y cadenas `atempo`), incluidas exportaciones reales MP4, con mezcla de pista de audio y con **superposición PiP + volumen a +20 dB**. Probado en Windows con Rust 1.101, Visual Studio Build Tools 2022 y FFmpeg 9.1 (build de Gyan).
 - ✅ **Configuración:** `tauri info` reconoce el proyecto (Tauri 2.13, plugin dialog 2.9, React + Vite, `frontendDist: ../dist`); la feature `protocol-asset` de Tauri está activada en `Cargo.toml` para servir miniaturas y videos al webview.
 - ✅ **Prueba real de la interfaz (WebView2 vía CDP):** con dos videos generados con FFmpeg (`1280×720` con audio y `480×640` sin audio) se importaron, añadieron al timeline y editaron desde la UI real: girar 90°, espejo H, brillo/contraste/saturación, fundido de salida, recorte, velocidad 2×, volumen/silencio, dividir con clic real, duplicar y eliminar; el diálogo de exportación mostró las 3/6/2/5/4/9/5 opciones y actualizó el resumen en vivo; Escape cerró sin tocar el proyecto. Sin errores de consola.
+- ✅ **Prueba real de audio y volumen (v1.0.5, WebView2 vía CDP):** con un video de prueba con audio se comprobó que el grafo Web Audio queda `running`, la señal de audio tiene pico no nulo, el deslizador de volumen guarda el valor en el proyecto y aplica la ganancia real (`-6 dB → 0.5×`, `+12 dB → 3.98×`, `0 dB → 1×`), y que la pista *Superposición* está dentro de la timeline sin el recuadro flotante «Arrastra un video aquí para superponerlo (PiP)».
 - ✅ **Exportación real desde la app:** ajustes `MOV · H.264 · 4:5 (1080×1350) · 25 fps · CRF 24 · AAC 128 kbps` sobre el proyecto editado → `ffprobe` confirmó `1080×1350`, 25 fps, `h264` + `aac` 48 kHz estéreo, 4,56 s, 537 KB.
 - 🔧 **Correcciones incluidas:** se eliminó el indicador de FFmpeg de la cabecera; el marco de vista previa ya no desborda ni tapa el panel de propiedades con ninguna relación de aspecto (se ajusta al escenario con `ResizeObserver`); la vista previa aplica rotación, espejos, color y fundidos; el panel de propiedades usa un borrador local para los sliders y solo confirma al soltar.
 - 🧪 **Pendiente de probar a fondo:** el selector nativo de archivo (Guardar/Abrir/Importar/Elegir destino) requiere interacción manual; el resto del flujo está verificado.

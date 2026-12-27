@@ -389,6 +389,7 @@ export default function Preview({
                   filter: previewFilter(clip),
                   transform: previewTransform(clip, frameRatio),
                 }}
+                crossOrigin="anonymous"
                 src={assetUrl(asset.path)}
                 preload="auto"
                 playsInline

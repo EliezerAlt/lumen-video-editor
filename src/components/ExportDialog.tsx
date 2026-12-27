@@ -117,7 +117,7 @@ export default function ExportDialog({ settings, duration, onConfirm, onClose }:
   };
 
   return (
-    <div className="overlay export-dialog-overlay" role="presentation">
+    <div className="modal-overlay export-dialog-overlay" role="presentation">
       <form
         className="export-dialog"
         role="dialog"

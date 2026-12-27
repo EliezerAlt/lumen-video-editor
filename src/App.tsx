@@ -269,7 +269,12 @@ export default function App() {
       try {
         const next = await api.updateClip(clipId, patch);
         adoptProject(next);
-        setSeekToken((n) => n + 1);
+        // Solo los cambios de recorte/velocidad alteran el fotograma que corresponde
+        // al cabezal. Subir o bajar el volumen no debe provocar un salto de la
+        // reproducción (ni cortar el audio) mientras se ajusta el clip.
+        if ('trim_start' in patch || 'trim_end' in patch || 'speed' in patch) {
+          setSeekToken((n) => n + 1);
+        }
         return true;
       } catch (error) {
         reportError(error);

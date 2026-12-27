@@ -19,7 +19,7 @@ export default function ExportOverlay({ progress, cancelling, onCancel }: Export
   const clipCount = progress?.clip_count ?? 0;
 
   return (
-    <div className="overlay" role="dialog" aria-modal="true" aria-label="Exportando video">
+    <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Exportando video">
       <div className="export-card">
         <div className="export-head">
           <div>

@@ -605,13 +605,11 @@ export default function Timeline({
                     }
                   }}
                 >
-                  {track.clips.length === 0 && (
+                  {track.clips.length === 0 && track.kind !== 'overlay' && (
                     <div className="track-empty">
                       {track.kind === 'video'
                         ? 'Arrastra un video aquí o pulsa «+» en Medios'
-                        : track.kind === 'overlay'
-                          ? 'Arrastra un video aquí para superponerlo (PiP)'
-                          : 'Arrastra música o efectos aquí'}
+                        : 'Arrastra música o efectos aquí'}
                     </div>
                   )}
 
