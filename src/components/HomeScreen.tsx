@@ -12,6 +12,8 @@ interface HomeScreenProps {
   version?: string | null;
   /** Actualización pendiente (si existe, se ofrece el botón «Actualizar ahora»). */
   updateInfo?: UpdateInfo | null;
+  /** Hay una actualización descargándose/instalándose en este momento. */
+  updating?: boolean;
   onUpdateNow?: () => void;
   onCreateProject: () => void;
   onOpenRecent: (path: string) => void;
@@ -26,6 +28,7 @@ export default function HomeScreen({
   account,
   version,
   updateInfo,
+  updating,
   onUpdateNow,
   onCreateProject,
   onOpenRecent,
@@ -143,10 +146,11 @@ export default function HomeScreen({
             type="button"
             className="btn btn-primary btn-block btn-sm home-update-btn"
             onClick={onUpdateNow}
-            title={`Descargar e instalar Lumen Video Editor v${updateInfo.latestVersion}`}
+            disabled={updating}
+            title={`Descargar e instalar Lumen Video Editor v${updateInfo.latestVersion} dentro de la app`}
           >
             <IconDownload size={14} />
-            Actualizar ahora
+            {updating ? 'Actualizando…' : 'Actualizar ahora'}
           </button>
         )}
         <div className="home-version" title="Versión instalada de Lumen Video Editor">

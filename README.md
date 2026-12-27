@@ -4,18 +4,22 @@
 
 ## Descargar
 
-Instaladores para Windows x64 en **[Releases v1.0.5](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.5)**:
+Instaladores para Windows x64 en **[Releases v1.0.6](https://github.com/EliezerAlt/lumen-video-editor/releases/tag/v1.0.6)**:
 
-- `Lumen.Video.Editor_1.0.5_x64-setup.exe` (recomendado, NSIS)
-- `Lumen.Video.Editor_1.0.5_x64_en-US.msi` (MSI)
+- `Lumen.Video.Editor_1.0.6_x64-setup.exe` (recomendado, NSIS)
+- `Lumen.Video.Editor_1.0.6_x64_en-US.msi` (MSI)
 
 Ambos incluyen FFmpeg y FFprobe; no hace falta instalarlos aparte. El instalador no está firmado: si SmartScreen avisa, elige «Más información» > «Ejecutar de todas formas».
 
-La app consulta la última release de GitHub en cada inicio. Si hay una versión más nueva muestra el aviso con las notas; al pulsar «Actualizar ahora» abre la descarga del instalador en el navegador del sistema. Si se elige «Más tarde», el botón «Actualizar ahora» queda visible en la pantalla de inicio, encima de la versión instalada, hasta que se instale la nueva versión. Si no hay conexión, la comprobación falla en silencio.
+**Actualizaciones dentro de la app (desde v1.0.6):** la app consulta el manifiesto `latest.json` de la última release de GitHub en cada inicio. Si hay una versión más nueva muestra el aviso con las notas; al pulsar «Actualizar ahora» descarga el instalador firmado, muestra el progreso y lo instala en silencio dentro de la propia app, que se reinicia sola con la nueva versión (no hay que abrir el navegador ni ejecutar otro `.exe`). Si se elige «Más tarde», el botón «Actualizar ahora» queda visible en la pantalla de inicio, encima de la versión instalada, hasta que se instale la nueva versión. Si no hay conexión, la comprobación falla en silencio. Las actualizaciones se verifican con la clave pública del actualizador (minisign), así que solo se instala un paquete firmado con la clave privada del proyecto.
+
+> **Nota:** las versiones 1.0.5 y anteriores no incluyen el actualizador integrado, por lo que para pasar a la 1.0.6 hay que instalar ese instalador una última vez. A partir de la 1.0.6 las siguientes versiones se actualizan desde la propia app.
+
+**Novedades 1.0.6:** actualizador integrado con botón «Actualizar ahora» que descarga, instala y reinicia la app automáticamente (progreso de descarga e instalación en el aviso de actualización), sin abrir el navegador ni pedir otro instalador manual. Los instaladores se firman con la clave del actualizador y cada release publica `latest.json` con el paquete NSIS y su firma. La vista previa ya no se detiene al terminar un clip: al acabar el clip seleccionado continúa automáticamente con el siguiente de la misma pista y ambos se reproducen completos, sin saltos ni cortes (se mantiene un único reproductor y el mismo grafo de audio entre clips, y al llegar al final del tramo el siguiente arranca justo donde termina el anterior) hasta el último tramo de video de la timeline, donde se detiene. La pestaña **Modificador de voz** del panel Audio deja de ser un marcador: incluye 8 efectos funcionales (Grave, Aguda, Teléfono, Radio, Eco, Cueva, Coro y Robot) que se escuchan en la vista previa con Web Audio y se aplican en la exportación con filtros FFmpeg (`bass`/`treble`, `highpass`/`lowpass`, `asoftclip`/`acompressor`, `aecho`, `chorus`, `tremolo`), combinables con el volumen y los fundidos.
 
 **Novedades 1.0.5:** la vista previa vuelve a reproducir el audio del clip (el grafo de Web Audio carga el recurso con `crossOrigin="anonymous"`, compatible con el protocolo `asset` de Tauri), el deslizador de volumen aplica de verdad la ganancia de −20 a +20 dB, ajustar el volumen ya no provoca un salto en la reproducción, la etiqueta del panel muestra solo «Volumen» y se eliminó el recuadro flotante «Arrastra un video aquí para superponerlo (PiP)» (la pista *Superposición* vuelve a mostrarse en su sitio de la timeline; el choque de clases CSS con el modal de exportación está corregido).
 
-Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen (−20 a +20 dB), aplica rotación, espejo, color y fundidos, superpone videos (picture-in-picture) sobre el video principal, mezcla la pista de audio del timeline con el audio de los clips, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio, mezcla de pista y sin audio) con progreso real y cancelación.
+Editor de video ligero de escritorio estilo CapCut: importa clips, recorta, divide, duplica, reordena, cambia velocidad y volumen (−20 a +20 dB), aplica efectos de voz, rotación, espejo, color y fundidos, superpone videos (picture-in-picture) sobre el video principal, mezcla la pista de audio del timeline con el audio de los clips, y exporta con un diálogo de opciones (MP4/MOV/MKV, H.264/H.265, 6 relaciones de aspecto, fps, calidad CRF, preset, bitrate de audio, mezcla de pista y sin audio) con progreso real y cancelación.
 
 - **Frontend:** React 19 + TypeScript + Vite (tema oscuro propio, sin librería de UI).
 - **Escritorio:** Tauri v2.
@@ -41,26 +45,27 @@ CapCup pro/
 │   ├── App.tsx                     # Estado de UI, IPC, atajos, toasts, flujo de exportación
 │   ├── api.ts                      # Cliente IPC tipado (invoke, eventos, errores, assetUrl)
 │   ├── types.ts                    # Espejo TypeScript de los modelos Rust
-│   ├── update.ts                   # Comprobación de actualizaciones contra GitHub Releases
+│   ├── update.ts                   # Actualizador integrado (check, descarga, instalación y reinicio)
+│   ├── voiceEffects.ts             # Catálogo de efectos de voz y grafo Web Audio de la vista previa
 │   ├── utils.ts                    # Tiempo, duración de clips, formato, redondeo
 │   ├── styles.css                  # Tema oscuro completo
 │   ├── vite-env.d.ts
 │   └── components/
 │       ├── TopBar.tsx              # Marca, Nuevo/Abrir/Guardar/Exportar (sin indicador de motor)
 │       ├── MediaPanel.tsx          # Biblioteca de medios, importar, añadir, quitar
-│       ├── Preview.tsx             # Reproductor del clip seleccionado + selector rápido 16:9 / 9:16
+│       ├── Preview.tsx             # Reproductor continuo de la timeline + selector rápido 16:9 / 9:16
 │       ├── Timeline.tsx            # Pistas video/audio, cabezal, recorte por asas, drag & drop, zoom
-│       ├── PropertiesPanel.tsx     # Clip, recorte, velocidad, transformar, color, fundidos, audio y resumen de exportación
+│       ├── PropertiesPanel.tsx     # Clip, recorte, velocidad, transformar, color, fundidos, audio, modificador de voz y resumen de exportación
 │       ├── ExportDialog.tsx        # Diálogo de configuración de exportación (formato, aspecto, códec, fps, calidad, audio)
 │       ├── ExportOverlay.tsx       # Diálogo modal de progreso de exportación con cancelar
-│       ├── UpdateModal.tsx         # Aviso de nueva versión con botón «Actualizar ahora»
+│       ├── UpdateModal.tsx         # Aviso de nueva versión con progreso y botón «Actualizar ahora»
 │       └── Icons.tsx               # Iconos SVG inline
 └── src-tauri/                      # Backend Tauri/Rust
     ├── Cargo.toml
     ├── build.rs
     ├── tauri.conf.json
     ├── capabilities/
-    │   └── default.json            # Permisos: core:default + dialog:default
+    │   └── default.json            # Permisos: core:default + dialog + updater + process
     ├── icons/
     │   ├── 32x32.png
     │   ├── 128x128.png
@@ -189,7 +194,7 @@ commands/ (IPC Tauri)  →  state/ (AppState)  →  models/ (dominio)   +   engi
 | `engine_status` | — | `EngineStatus` |
 | `import_media` | `{ path }` | `{ asset, project, thumbnail_warning }` |
 | `add_clip_to_timeline` | `{ assetId, trackKind?, insertIndex?, timelineTime? }` | `Project` |
-| `update_clip` | `{ clipId, patch }` (`trim_start`, `trim_end`, `speed`, `volume`, `muted`, `name`, `rotation`, `flip_h`, `flip_v`, `brightness`, `contrast`, `saturation`, `fade_in`, `fade_out`, `overlay_start`, `overlay_x`, `overlay_y`, `overlay_scale`) | `Project` |
+| `update_clip` | `{ clipId, patch }` (`trim_start`, `trim_end`, `speed`, `volume`, `muted`, `voice_effect`, `name`, `rotation`, `flip_h`, `flip_v`, `brightness`, `contrast`, `saturation`, `fade_in`, `fade_out`, `overlay_start`, `overlay_x`, `overlay_y`, `overlay_scale`) | `Project` |
 | `remove_clip` | `{ clipId }` | `Project` |
 | `split_clip` | `{ clipId, timelineTime }` | `Project` |
 | `duplicate_clip` | `{ clipId }` | `Project` |
@@ -212,7 +217,7 @@ Tauri convierte los argumentos camelCase del frontend a los parámetros snake_ca
 3. **Render por clip** (un proceso FFmpeg por clip, salida intermedia MP4 normalizada):
    - Entrada: `-ss <trim_start> -t <trim_end - trim_start> -i <archivo>`.
    - Video: `setpts=(PTS-STARTPTS)/speed`, rotación (`transpose`) y espejos (`hflip`/`vflip`), `fps=<fps>`, `scale=W:H:force_original_aspect_ratio=decrease:flags=lanczos`, `pad=W:H:(ow-iw)/2:(oh-ih)/2:color=black`, `setsar=1`; si hay ajustes de color, `eq=brightness=…:contrast=…:saturation=…`; fundidos `fade=t=in/out:st=…:d=…`; `format=yuv420p`.
-   - Audio: `aresample=48000, asetpts=PTS-STARTPTS`, cadena de `atempo` (factores 0,5–2,0 encadenados, conserva el tono), `volume`, fundidos `afade`. Si el video no tiene audio se sintetiza silencio con `anullsrc` + `atrim`; si la exportación es **sin audio**, los segmentos son solo video.
+   - Audio: `aresample=48000, asetpts=PTS-STARTPTS`, cadena de `atempo` (factores 0,5–2,0 encadenados, conserva el tono), filtros del modificador de voz (`bass`/`treble`, `highpass`/`lowpass`, `asoftclip`/`acompressor`, `aecho`, `chorus`, `tremolo`), `volume`, fundidos `afade`; con efecto de voz se recorta la cola con `atrim=duration=…,asetpts=PTS-STARTPTS` para no desfasar el timeline. Si el video no tiene audio se sintetiza silencio con `anullsrc` + `atrim`; si la exportación es **sin audio**, los segmentos son solo video.
    - Mezcla de pista: con `mix_timeline_audio` activo, los clips de la pista *Audio* (y el audio de las superposiciones) se procesan con `adelay` según su posición y se suman al audio de los videos con `amix` (`normalize=0`, duración del video) en la concatenación final, conservando el video por copia (`-c:v copy`).
    - Superposiciones: cada clip de la pista *Superposición* se renderiza aparte escalado a `overlay_scale` % del ancho (sin relleno), y la composición final encadena filtros `overlay` en la posición `overlay_x`/`overlay_y` con `setpts=PTS+inicio/TB`, codificando video y audio en una sola pasada.
    - Salida: `libx264` (H.264) o `libx265` (H.265, con `-tag:v hvc1`), `-preset <preset> -crf <crf> -pix_fmt yuv420p`; AAC `-b:a <bitrate>k -ar 48000 -ac 2`.
@@ -232,10 +237,12 @@ Es el JSON de `Project` con `serde_json::to_string_pretty`. Al abrir se comprueb
 ## Estado de verificación
 
 - ✅ **Frontend:** `npm run build` (`tsc --noEmit` con `strict`, `noUnusedLocals`, `noUnusedParameters` + `vite build`) pasa sin errores y genera `dist/`.
-- ✅ **Backend Rust:** `cargo check` sin errores; `cargo test` → **31/31 tests superados** (modelos de timeline, división, duplicado, fundidos, compatibilidad con JSON heredado, volumen ±20 dB, pista de superposición, inserción por índice, validación de ajustes y filtros de video/audio y cadenas `atempo`), incluidas exportaciones reales MP4, con mezcla de pista de audio y con **superposición PiP + volumen a +20 dB**. Probado en Windows con Rust 1.101, Visual Studio Build Tools 2022 y FFmpeg 9.1 (build de Gyan).
+- ✅ **Backend Rust:** `cargo check` sin errores; `cargo test` → **33/33 tests superados** (modelos de timeline, división, duplicado, fundidos, compatibilidad con JSON heredado, volumen ±20 dB, efectos de voz y filtros generados, pista de superposición, inserción por índice, validación de ajustes y filtros de video/audio y cadenas `atempo`), incluidas exportaciones reales MP4, con mezcla de pista de audio y con **superposición PiP + volumen a +20 dB**. Probado en Windows con Rust 1.101, Visual Studio Build Tools 2022 y FFmpeg 9.1 (build de Gyan).
 - ✅ **Configuración:** `tauri info` reconoce el proyecto (Tauri 2.13, plugin dialog 2.9, React + Vite, `frontendDist: ../dist`); la feature `protocol-asset` de Tauri está activada en `Cargo.toml` para servir miniaturas y videos al webview.
 - ✅ **Prueba real de la interfaz (WebView2 vía CDP):** con dos videos generados con FFmpeg (`1280×720` con audio y `480×640` sin audio) se importaron, añadieron al timeline y editaron desde la UI real: girar 90°, espejo H, brillo/contraste/saturación, fundido de salida, recorte, velocidad 2×, volumen/silencio, dividir con clic real, duplicar y eliminar; el diálogo de exportación mostró las 3/6/2/5/4/9/5 opciones y actualizó el resumen en vivo; Escape cerró sin tocar el proyecto. Sin errores de consola.
 - ✅ **Prueba real de audio y volumen (v1.0.5, WebView2 vía CDP):** con un video de prueba con audio se comprobó que el grafo Web Audio queda `running`, la señal de audio tiene pico no nulo, el deslizador de volumen guarda el valor en el proyecto y aplica la ganancia real (`-6 dB → 0.5×`, `+12 dB → 3.98×`, `0 dB → 1×`), y que la pista *Superposición* está dentro de la timeline sin el recuadro flotante «Arrastra un video aquí para superponerlo (PiP)».
+- ✅ **Prueba real de reproducción continua (v1.0.6, WebView2 vía CDP):** con dos clips completos de 5 s del mismo video la vista previa reproduce el primero de 0,00 a 4,99 s y el segundo de 0,01 a 5,00 s sin pausarse en el corte, el cabezal llega a `00:10.0` y se detiene al final; con un clip partido en dos tramos contiguos (0–2,5 s y 2,5–5 s) el mismo `<video>` sigue de 2,48 a 2,51 s sin recargarse, sin retroceder a 0 y sin huecos hasta 5,00 s. Sin saltos hacia atrás ni pausas intermedias.
+- ✅ **Prueba real del modificador de voz (v1.0.6, WebView2 vía CDP):** la pestaña muestra «Original» y los 8 efectos (Grave, Aguda, Teléfono, Radio, Eco, Cueva, Coro y Robot); aplicar **Eco** lo guarda en el proyecto (`voice_effect: "eco"`), marca la fila como «Aplicado» y el grafo Web Audio queda `running` con señal no nula (pico 0,0225). Las exportaciones reales sin efecto y con Eco/Cueva duran 10,02 s y sus audios son distintos (MD5 `96f744…` vs `2e963b…`, volumen medio −24,1 dB vs −24,8 dB), ambos con audio AAC no silencioso.
 - ✅ **Exportación real desde la app:** ajustes `MOV · H.264 · 4:5 (1080×1350) · 25 fps · CRF 24 · AAC 128 kbps` sobre el proyecto editado → `ffprobe` confirmó `1080×1350`, 25 fps, `h264` + `aac` 48 kHz estéreo, 4,56 s, 537 KB.
 - 🔧 **Correcciones incluidas:** se eliminó el indicador de FFmpeg de la cabecera; el marco de vista previa ya no desborda ni tapa el panel de propiedades con ninguna relación de aspecto (se ajusta al escenario con `ResizeObserver`); la vista previa aplica rotación, espejos, color y fundidos; el panel de propiedades usa un borrador local para los sliders y solo confirma al soltar.
 - 🧪 **Pendiente de probar a fondo:** el selector nativo de archivo (Guardar/Abrir/Importar/Elegir destino) requiere interacción manual; el resto del flujo está verificado.
@@ -245,10 +252,10 @@ Es el JSON de `Project` con `serde_json::to_string_pretty`. Al abrir se comprueb
 ## Limitaciones conocidas y próximos pasos
 
 - **La pista de audio se mezcla en la exportación** si *Mezclar pista de audio del timeline* está activo (por defecto). El audio propio de cada clip de video se recorta, acelera y mezcla con su volumen/silencio; los clips de la pista *Audio* (música/efectos) se suman con `amix` respetando su posición (`adelay`), velocidad, volumen, silencio y fundidos. La vista previa todavía no reproduce la pista de audio junto con el video.
-- **La vista previa reproduce el clip seleccionado** y aplica sus efectos (rotación, espejo, color y fundidos), no la composición continua de todas las pistas; el cabezal se sincroniza con el timeline al hacer clic o al reproducir.
+- **La vista previa reproduce la pista del clip seleccionado de forma continua**: al terminar un clip avanza automáticamente al siguiente de la misma pista y se detiene en el último tramo; aplica rotación, espejo, color, fundidos y el modificador de voz. Todavía no es una composición de todas las pistas a la vez (la pista de audio del timeline y el audio PiP no suenan en la vista previa); el cabezal se sincroniza con el timeline al hacer clic o al reproducir.
 - En la vista previa, la velocidad se aplica con `playbackRate` (el audio cambia de tono); la exportación usa `atempo`, que conserva el tono.
 - **Pipeline de exportación secuencial y por segmentos** (un FFmpeg por clip + concat sin recomprimir): es robusto y predecible, pero para proyectos largos conviene explorar render en paralelo, caché de segmentos, aceleración por hardware (`h264_nvenc`, `h264_videotoolbox`, `h264_qsv`) y una barra de progreso compuesta más fina.
-- **Transiciones encadenadas, subtítulos, texto y recortes con huecos** no forman parte de este MVP. Los efectos disponibles por clip son rotación, espejo, brillo/contraste/saturación y fundidos a negro. La pista de superposición (PiP) es la única pista visual adicional a la principal.
+- **Transiciones encadenadas, subtítulos, texto y recortes con huecos** no forman parte de este MVP. Los efectos disponibles por clip son rotación, espejo, brillo/contraste/saturación, fundidos a negro y efectos de voz (Grave, Aguda, Teléfono, Radio, Eco, Cueva, Coro y Robot). La pista de superposición (PiP) es la única pista visual adicional a la principal.
 - **El formato MOV/MKV usa los mismos códecs H.264/H.265 y AAC**; no hay códecs de audio alternativos (MP3, PCM) ni exportación por hardware (NVENC/QSV/VideoToolbox).
-- **FFmpeg debe estar instalado en el sistema** (o apuntado por variables de entorno); empaquetarlo como *sidecar* de Tauri queda como mejora.
+- **FFmpeg y FFprobe viajan dentro del instalador** como recursos de Tauri (`resources/ffmpeg.exe` y `resources/ffprobe.exe`): no hace falta instalarlos aparte. En desarrollo se pueden sobreescribir con `CLIPFORGE_FFMPEG` / `CLIPFORGE_FFPROBE` o resolviéndolos desde el `PATH`.
 - Si se compila en macOS, el `icon.icns` ya está incluido; si se cambia el diseño, regenerar con `node scripts/make-icons.mjs` o `npm run tauri icon`.

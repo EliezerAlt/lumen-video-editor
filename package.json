@@ -1,7 +1,7 @@
 {
   "name": "clipforge",
   "private": true,
-  "version": "1.0.5",
+  "version": "1.0.6",
   "type": "module",
   "description": "Lumen Video Editor — editor de video ligero estilo CapCut (Tauri v2 + Rust + FFmpeg)",
   "license": "SEE LICENSE IN LICENSE",
@@ -14,6 +14,8 @@
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

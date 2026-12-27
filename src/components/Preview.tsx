@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 
 import { assetUrl } from '../api';
-import type { AspectRatio, Clip, MediaAsset, PreviewOverlay } from '../types';
+import type { AspectRatio, Clip, MediaAsset, PreviewOverlay, VoiceEffectId } from '../types';
+import { createVoiceEffectChain, type VoiceEffectChain } from '../voiceEffects';
 import {
   aspectOption,
   clamp,
@@ -24,6 +25,8 @@ interface PreviewProps {
   /** Cambia cuando App quiere forzar una nueva búsqueda (clic en timeline, edición…). */
   seekToken: number;
   totalDuration: number;
+  /** Hay un clip después del actual en la misma pista (la reproducción continúa). */
+  hasNextClip?: boolean;
   textOverlay?: string | null;
   /** Videos superpuestos (pista Superposición) activos para dibujar en el cuadro. */
   overlays?: PreviewOverlay[];
@@ -31,6 +34,8 @@ interface PreviewProps {
   onTogglePlay: () => void;
   onTimeUpdate: (timelineTime: number) => void;
   onEnded: () => void;
+  /** El navegador no pudo iniciar la reproducción (no es el fin natural del clip). */
+  onPlaybackFailed?: () => void;
   onAspectChange: (aspect: AspectRatio) => void;
 }
 
@@ -142,25 +147,41 @@ export default function Preview({
   isPlaying,
   seekToken,
   totalDuration,
+  hasNextClip = false,
   textOverlay,
   overlays = [],
   onClearText,
   onTogglePlay,
   onTimeUpdate,
   onEnded,
+  onPlaybackFailed,
   onAspectChange,
 }: PreviewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const audioGraphRef = useRef<{
     ctx: AudioContext;
+    source: MediaElementAudioSourceNode;
     gain: GainNode;
+    voice: VoiceEffectChain;
+    effect: VoiceEffectId;
     video: HTMLVideoElement;
   } | null>(null);
   const clipRef = useRef<Clip | null>(clip);
   const playheadRef = useRef(playhead);
+  // Evita que el fin de un clip se notifique dos veces (RAF + evento timeupdate).
+  const endedRef = useRef(false);
+  const isPlayingRef = useRef(isPlaying);
+  const hasNextClipRef = useRef(hasNextClip);
   clipRef.current = clip;
   playheadRef.current = playhead;
+  isPlayingRef.current = isPlaying;
+  hasNextClipRef.current = hasNextClip;
+  const hasClip = Boolean(clip && asset);
+  const failPlayback = () => {
+    if (onPlaybackFailed) onPlaybackFailed();
+    else onEnded();
+  };
 
   // Posición libre (%) y modo de edición del cuadro de texto superpuesto sobre el video.
   const [textPos, setTextPos] = useState({ x: 50, y: 80 });
@@ -237,17 +258,45 @@ export default function Preview({
     seekToPlayhead(seekToken > 0);
   }, [clip?.id, seekToken, seekToPlayhead]);
 
-  // 1b) Cadena de audio (Web Audio) por clip: permite ganancias > 1 (+20 dB),
-  //     algo imposible con `HTMLMediaElement.volume`, limitado a 0…1.
+  // 1b) Cadena de audio (Web Audio) para el elemento <video>, que se mantiene
+  //     entre clips: permite ganancias > 1 (+20 dB), algo imposible con
+  //     `HTMLMediaElement.volume`, limitado a 0…1, y aplica el modificador de
+  //     voz con el mismo grafo que la exportación. Reutilizarla entre clips
+  //     evita cerrar/reabrir el AudioContext en cada corte (sin cortes de audio).
   useEffect(() => {
+    const existing = audioGraphRef.current;
+    if (!hasClip) {
+      if (existing) {
+        audioGraphRef.current = null;
+        existing.voice.cleanup();
+        void existing.ctx.close().catch(() => undefined);
+      }
+      return;
+    }
     const video = videoRef.current;
     if (!video || !clip) return;
-    // Reutiliza el grafo si es el mismo elemento <video> (p. ej. StrictMode vuelve
-    // a ejecutar el efecto); un <video> solo puede conectarse a un AudioContext.
-    const existing = audioGraphRef.current;
-    if (existing && existing.video === video && existing.ctx.state !== 'closed') return;
+    const effect = clip.voice_effect ?? 'none';
+    // Reutiliza el grafo si es el mismo elemento <video> (StrictMode vuelve a
+    // ejecutar el efecto); un <video> solo puede conectarse a un AudioContext.
+    if (existing && existing.video === video && existing.ctx.state !== 'closed') {
+      if (existing.effect !== effect) {
+        try {
+          existing.source.disconnect();
+        } catch {
+          // Ya estaba desconectado.
+        }
+        existing.voice.cleanup();
+        const voice = createVoiceEffectChain(existing.ctx, effect);
+        existing.source.connect(voice.input);
+        voice.output.connect(existing.gain);
+        existing.voice = voice;
+        existing.effect = effect;
+      }
+      return;
+    }
     if (existing) {
       audioGraphRef.current = null;
+      existing.voice.cleanup();
       void existing.ctx.close().catch(() => undefined);
     }
     try {
@@ -258,14 +307,37 @@ export default function Preview({
         const ctx = new Ctor();
         const source = ctx.createMediaElementSource(video);
         const gain = ctx.createGain();
-        source.connect(gain);
         gain.connect(ctx.destination);
-        audioGraphRef.current = { ctx, gain, video };
+        const voice = createVoiceEffectChain(ctx, effect);
+        source.connect(voice.input);
+        voice.output.connect(gain);
+        audioGraphRef.current = { ctx, source, gain, voice, effect, video };
       }
     } catch {
       audioGraphRef.current = null;
     }
-  }, [clip?.id]);
+  }, [hasClip]);
+
+  // 1c) Cambio del modificador de voz sin recargar el video: se reemplaza solo
+  //     el tramo de filtros entre la fuente y la ganancia de volumen.
+  useEffect(() => {
+    const video = videoRef.current;
+    const graph = audioGraphRef.current;
+    if (!video || !clip || !graph || graph.video !== video) return;
+    const effect = clip.voice_effect ?? 'none';
+    if (graph.effect === effect) return;
+    try {
+      graph.source.disconnect();
+    } catch {
+      // Ya estaba desconectado.
+    }
+    graph.voice.cleanup();
+    const voice = createVoiceEffectChain(graph.ctx, effect);
+    graph.source.connect(voice.input);
+    voice.output.connect(graph.gain);
+    graph.voice = voice;
+    graph.effect = effect;
+  }, [clip?.voice_effect, clip?.id]);
 
   // 2) La vista previa reproduce a la velocidad y volumen del clip.
   //    Volumen: ganancia lineal real (0.1 = -20 dB, 10 = +20 dB) con Web Audio;
@@ -275,7 +347,8 @@ export default function Preview({
     if (!video || !clip) return;
     video.playbackRate = clamp(clip.speed, 0.0625, 16);
     video.muted = clip.muted;
-    const gainValue = Number.isFinite(clip.volume) ? Math.max(0, clip.volume) : 1;
+    const base = Number.isFinite(clip.volume) ? Math.max(0, clip.volume) : 1;
+    const gainValue = clip.muted ? 0 : base;
     const graph = audioGraphRef.current;
     if (graph) {
       video.volume = 1;
@@ -283,7 +356,12 @@ export default function Preview({
     } else {
       video.volume = clamp(gainValue, 0, 1);
     }
-  }, [clip?.id, clip?.speed, clip?.volume, clip?.muted, seekToken]);
+  }, [clip?.id, clip?.speed, clip?.volume, clip?.muted, clip?.voice_effect, seekToken]);
+
+  // Al cambiar de clip o pulsar reproducir, se permite notificar un nuevo fin.
+  useEffect(() => {
+    endedRef.current = false;
+  }, [clip?.id, isPlaying]);
 
   // 3) Play / pausa.
   useEffect(() => {
@@ -298,13 +376,14 @@ export default function Preview({
       if (attempt) {
         attempt.catch((error: unknown) => {
           // AbortError = otra llamada a play()/pause() la interrumpió (p. ej. doble efecto en StrictMode).
-          if ((error as { name?: string } | null)?.name !== 'AbortError') onEnded();
+          if ((error as { name?: string } | null)?.name !== 'AbortError') failPlayback();
         });
       }
     } else {
       video.pause();
     }
-  }, [isPlaying, clip?.id, onEnded]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlaying, clip?.id, onEnded, onPlaybackFailed]);
 
   // 4) Actualización fluida del cabezal con requestAnimationFrame durante la reproducción.
   useEffect(() => {
@@ -313,31 +392,42 @@ export default function Preview({
     const tick = () => {
       const video = videoRef.current;
       const current = clipRef.current;
-      if (video && current && !video.paused) {
+      if (video && current) {
         const speed = current.speed > 0 ? current.speed : 1;
         const end = current.timeline_start + (current.trim_end - current.trim_start) / speed;
-        if (video.currentTime >= current.trim_end - 0.015) {
-          video.pause();
-          onTimeUpdate(end);
-          onEnded();
+        // `video.ended` cubre el caso en que el clip llega al final real del
+        // archivo: el elemento se pausa solo y hay que avanzar igualmente.
+        if (video.ended || video.currentTime >= current.trim_end - 1e-4) {
+          if (!endedRef.current) {
+            endedRef.current = true;
+            // Si hay otro clip en la pista no se pausa: el siguiente clip
+            // arranca exactamente donde termina este (sin huecos ni saltos).
+            if (!hasNextClipRef.current) video.pause();
+            onTimeUpdate(end);
+            onEnded();
+          }
           return;
         }
-        const timelineTime =
-          current.timeline_start + (video.currentTime - current.trim_start) / speed;
-        onTimeUpdate(clamp(timelineTime, current.timeline_start, end));
+        if (!video.paused) {
+          const timelineTime =
+            current.timeline_start + (video.currentTime - current.trim_start) / speed;
+          onTimeUpdate(clamp(timelineTime, current.timeline_start, end));
+        }
       }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, onTimeUpdate, onEnded]);
+    // `clip?.id` reinicia el bucle al pasar de un clip al siguiente para que el
+    // cabezal siga avanzando a 60 fps en todos los tramos (no solo en el primero).
+  }, [isPlaying, clip?.id, onTimeUpdate, onEnded]);
 
   const handleLoadedMetadata = () => {
     const video = videoRef.current;
     const current = clipRef.current;
     if (!video || !current) return;
     video.playbackRate = clamp(current.speed, 0.0625, 16);
-    if (video.paused) seekToPlayhead(false);
+    seekToPlayhead(true);
   };
 
   const handleTimeUpdate = () => {
@@ -347,11 +437,18 @@ export default function Preview({
     const speed = current.speed > 0 ? current.speed : 1;
     const end = current.timeline_start + (current.trim_end - current.trim_start) / speed;
 
-    // Fin del recorte: detener y fijar el cabezal en el final del clip.
-    if (video.currentTime >= current.trim_end - 0.015) {
-      video.pause();
-      onTimeUpdate(end);
-      onEnded();
+    // Fin del recorte: detener y fijar el cabezal en el final del clip. Solo se
+    // notifica como "fin" si de verdad se estaba reproduciendo (al buscar con
+    // el video en pausa hasta el borde del clip no debe avanzar al siguiente).
+    if (video.currentTime >= current.trim_end - 1e-4) {
+      if (isPlayingRef.current && !endedRef.current) {
+        endedRef.current = true;
+        if (!hasNextClipRef.current) video.pause();
+        onTimeUpdate(end);
+        onEnded();
+      } else if (!endedRef.current) {
+        onTimeUpdate(end);
+      }
       return;
     }
 
@@ -359,7 +456,6 @@ export default function Preview({
     onTimeUpdate(clamp(timelineTime, current.timeline_start, end));
   };
 
-  const hasClip = Boolean(clip && asset);
   const isAudio = asset?.kind === 'audio';
   const frame = aspectOption(aspect);
   const fadeOpacity = clip ? fadeOverlayOpacity(clip, playhead) : 0;
@@ -382,7 +478,6 @@ export default function Preview({
           {hasClip && clip && asset ? (
             <>
               <video
-                key={clip.id}
                 ref={videoRef}
                 className="preview-video"
                 style={{

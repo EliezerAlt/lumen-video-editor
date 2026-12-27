@@ -131,6 +131,65 @@ impl AspectRatio {
 }
 
 // ---------------------------------------------------------------------------
+// Efectos de voz
+// ---------------------------------------------------------------------------
+
+/// Filtro de voz aplicado al audio del clip (vista previa y exportación).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceEffect {
+    /// Sin modificación.
+    #[default]
+    None,
+    /// Voz más grave y cálida (refuerzo de graves y atenuación de agudos).
+    Grave,
+    /// Voz más aguda y brillante.
+    Aguda,
+    /// Timbre telefónico (banda estrecha 300–3400 Hz).
+    Telefono,
+    /// Voz de radio: banda estrecha, saturación suave y compresión.
+    Radio,
+    /// Eco clásico con dos repeticiones.
+    Eco,
+    /// Cueva: reverberación con varios reflejos y agudos apagados.
+    Cueva,
+    /// Coro: voz duplicada con ligeras desafinaciones.
+    Coro,
+    /// Robot: modulación metálica de la voz.
+    Robot,
+}
+
+impl VoiceEffect {
+    /// Todos los efectos disponibles, en el orden en que se muestran en la UI.
+    pub const ALL: [Self; 9] = [
+        Self::None,
+        Self::Grave,
+        Self::Aguda,
+        Self::Telefono,
+        Self::Radio,
+        Self::Eco,
+        Self::Cueva,
+        Self::Coro,
+        Self::Robot,
+    ];
+
+    /// Etiqueta corta para mensajes y UI.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "Original",
+            Self::Grave => "Grave",
+            Self::Aguda => "Aguda",
+            Self::Telefono => "Teléfono",
+            Self::Radio => "Radio",
+            Self::Eco => "Eco",
+            Self::Cueva => "Cueva",
+            Self::Coro => "Coro",
+            Self::Robot => "Robot",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Recursos multimedia
 // ---------------------------------------------------------------------------
 
@@ -309,6 +368,9 @@ pub struct Clip {
     /// Silencia el clip por completo sin perder el valor de `volume`.
     #[serde(default)]
     pub muted: bool,
+    /// Efecto de voz aplicado al audio del clip (`none` = original).
+    #[serde(default)]
+    pub voice_effect: VoiceEffect,
     /// Rotación en sentido horario: 0, 90, 180 o 270 grados.
     #[serde(default)]
     pub rotation: i32,
@@ -395,6 +457,7 @@ impl Clip {
             speed: 1.0,
             volume: 1.0,
             muted: false,
+            voice_effect: VoiceEffect::None,
             rotation: 0,
             flip_h: false,
             flip_v: false,
@@ -420,6 +483,11 @@ impl Clip {
     /// `true` si el clip tiene rotación o espejo aplicados.
     pub fn has_geometry_effects(&self) -> bool {
         self.rotation.rem_euclid(360) != 0 || self.flip_h || self.flip_v
+    }
+
+    /// `true` si el clip tiene un efecto de voz distinto del original.
+    pub fn has_voice_effect(&self) -> bool {
+        self.voice_effect != VoiceEffect::None
     }
 
     /// `true` si el clip tiene cualquier efecto visual (geometría, color o fundido).
@@ -595,6 +663,7 @@ pub struct ClipPatch {
     pub speed: Option<f64>,
     pub volume: Option<f64>,
     pub muted: Option<bool>,
+    pub voice_effect: Option<VoiceEffect>,
     pub name: Option<String>,
     pub rotation: Option<i32>,
     pub flip_h: Option<bool>,
@@ -1193,6 +1262,9 @@ impl Project {
         }
         if let Some(muted) = patch.muted {
             next.muted = muted;
+        }
+        if let Some(voice_effect) = patch.voice_effect {
+            next.voice_effect = voice_effect;
         }
         if let Some(rotation) = patch.rotation {
             next.rotation = normalize_rotation(rotation);
@@ -1824,6 +1896,7 @@ mod tests {
         let clip = &project.tracks[0].clips[0];
         assert_eq!(clip.speed, 1.0);
         assert!(project.text_overlay.is_none());
+        assert_eq!(clip.voice_effect, VoiceEffect::None);
         assert_eq!(clip.volume, 1.0);
         assert_eq!(clip.rotation, 0);
         assert!(!clip.flip_h && !clip.flip_v && !clip.muted);
@@ -1837,6 +1910,52 @@ mod tests {
         assert_eq!(project.export.audio_bitrate, 192);
         assert!(project.export.include_audio);
         project.validate().expect("proyecto heredado válido");
+    }
+
+    #[test]
+    fn voice_effect_patch_roundtrips_all_presets() {
+        let mut project = Project::new("voz");
+        project.assets.push(MediaAsset {
+            id: "a1".into(),
+            name: "v.mp4".into(),
+            path: "/tmp/v.mp4".into(),
+            kind: MediaKind::Video,
+            duration: 4.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            video_codec: Some("h264".into()),
+            audio_codec: Some("aac".into()),
+            has_audio: true,
+            thumbnail_path: None,
+            file_size: 1,
+            thumbnail_time: 0.0,
+        });
+        let clip = project
+            .add_clip_from_asset("a1", None)
+            .expect("clip en timeline");
+        for effect in VoiceEffect::ALL {
+            let updated = project
+                .update_clip(
+                    &clip.id,
+                    ClipPatch {
+                        voice_effect: Some(effect),
+                        ..Default::default()
+                    },
+                )
+                .expect("aplicar efecto de voz");
+            assert_eq!(updated.voice_effect, effect);
+            assert_eq!(updated.has_voice_effect(), effect != VoiceEffect::None);
+            // Se serializa con el nombre snake_case que consume el frontend.
+            let json = serde_json::to_value(&updated).expect("serializar clip");
+            let expected = serde_json::to_value(effect).expect("serializar efecto");
+            assert_eq!(json["voice_effect"], expected);
+        }
+        // El patch vacío conserva el último efecto aplicado.
+        let kept = project
+            .update_clip(&clip.id, ClipPatch::default())
+            .expect("patch vacío");
+        assert_eq!(kept.voice_effect, VoiceEffect::Robot);
     }
 
     #[test]

@@ -26,6 +26,7 @@ import {
   roundMs,
   volumeToDb,
 } from '../utils';
+import { VOICE_EFFECTS, voiceEffectPreset } from '../voiceEffects';
 import {
   IconCopy,
   IconFlipH,
@@ -320,8 +321,14 @@ export default function PropertiesPanel({
         Math.abs(clip.saturation - 1) > 1e-9),
   );
   const audioAdjusted = Boolean(
-    clip && (Math.abs(clip.volume - 1) > 1e-4 || clip.fade_in > 1e-9 || clip.fade_out > 1e-9 || clip.muted),
+    clip &&
+      (Math.abs(clip.volume - 1) > 1e-4 ||
+        clip.fade_in > 1e-9 ||
+        clip.fade_out > 1e-9 ||
+        clip.muted ||
+        clip.voice_effect !== 'none'),
   );
+  const activeVoice = voiceEffectPreset(clip?.voice_effect);
 
   const [exportWidth, exportHeight] = aspectDimensions(project.export.aspect);
   const exportAspect = aspectOption(project.export.aspect);
@@ -739,6 +746,7 @@ export default function PropertiesPanel({
                                 muted: false,
                                 fade_in: 0,
                                 fade_out: 0,
+                                voice_effect: 'none',
                               })
                             }
                           >
@@ -842,23 +850,43 @@ export default function PropertiesPanel({
                       <span className="cap-badge-soon">Pronto</span>
                     </div>
 
-                    <div className="cap-feature-row">
-                      <div>
-                        <strong>Mejorar voz</strong>
-                        <p className="field-note">
-                          Próximamente: limpieza de ruido y claridad de voz automática.
-                        </p>
-                      </div>
-                      <span className="cap-badge-soon">Pronto</span>
-                    </div>
                   </>
                 ) : (
-                  <div className="empty-props">
-                    <p>
-                      Modificador de voz próximamente. Usa la pestaña <strong>Básico</strong> para
-                      controlar volumen (dB) y fundidos progresivos.
+                  <Section
+                    title="Modificador de voz"
+                    aside={<span className="cap-value-box">{activeVoice.name}</span>}
+                  >
+                    <div className="preset-list" role="group" aria-label="Efectos de voz">
+                      {VOICE_EFFECTS.map((preset) => {
+                        const active = clip.voice_effect === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            className={`preset-row ${active ? 'active' : ''}`}
+                            aria-pressed={active}
+                            disabled={busy || !asset.has_audio}
+                            onClick={() => {
+                              if (!active) void onPatchClip(clip.id, { voice_effect: preset.id });
+                            }}
+                          >
+                            <span>
+                              <strong>{preset.name}</strong>
+                              <span>{preset.description}</span>
+                            </span>
+                            <span className="preset-apply">{active ? 'Aplicado' : 'Usar'}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {!asset.has_audio && (
+                      <p className="field-note">Este recurso no tiene pista de audio.</p>
+                    )}
+                    <p className="field-note">
+                      El efecto se escucha en la vista previa y se aplica al exportar. Combínalo
+                      con el volumen y los fundidos de la pestaña <strong>Básico</strong>.
                     </p>
-                  </div>
+                  </Section>
                 )}
               </>
             )}

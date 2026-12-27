@@ -1,35 +1,10 @@
 import { getVersion } from '@tauri-apps/api/app';
+import { relaunch } from '@tauri-apps/plugin-process';
+import { check } from '@tauri-apps/plugin-updater';
 
-import type { UpdateInfo } from './components/UpdateModal';
+import type { UpdateInfo, UpdateProgress } from './components/UpdateModal';
 
-const RELEASES_LATEST =
-  'https://api.github.com/repos/EliezerAlt/lumen-video-editor/releases/latest';
 const DISMISSED_KEY = 'lumen_dismissed_update';
-
-/** Compara dos versiones semánticas simples (`1.2.3`): >0 si `a` es mayor que `b`. */
-export function compareVersions(a: string, b: string): number {
-  const parse = (value: string) =>
-    value
-      .trim()
-      .replace(/^v/i, '')
-      .split(/[.\-+]/)
-      .map((part) => Number.parseInt(part, 10) || 0);
-  const left = parse(a);
-  const right = parse(b);
-  const length = Math.max(left.length, right.length);
-  for (let index = 0; index < length; index += 1) {
-    const diff = (left[index] ?? 0) - (right[index] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
-
-interface GitHubRelease {
-  tag_name?: string;
-  body?: string;
-  html_url?: string;
-  assets?: Array<{ name?: string; browser_download_url?: string }>;
-}
 
 /** Versión instalada de la aplicación (null si no se puede consultar). */
 export async function getAppVersion(): Promise<string | null> {
@@ -67,46 +42,76 @@ function clearDismissedUpdate(): void {
 }
 
 /**
- * Consulta la última release publicada en GitHub y devuelve la información de
- * actualización si es más nueva que la versión instalada. Cualquier fallo de
- * red o de la API se ignora: la app debe seguir funcionando sin conexión.
+ * Consulta el manifiesto `latest.json` configurado para el actualizador y devuelve
+ * la información de actualización si hay una versión más nueva que la instalada.
+ * Cualquier fallo de red o del manifiesto se ignora: la app debe seguir funcionando
+ * sin conexión.
  *
- * Devuelve la actualización aunque el usuario la haya pospuesto: el inicio
- * seguirá ofreciendo el botón «Actualizar ahora» hasta que se instale.
+ * Devuelve la actualización aunque el usuario la haya pospuesto: el inicio seguirá
+ * ofreciendo el botón «Actualizar ahora» hasta que se instale.
  */
 export async function checkForUpdate(): Promise<UpdateInfo | null> {
   try {
-    const currentVersion = await getVersion();
-    const response = await fetch(RELEASES_LATEST, {
-      headers: { Accept: 'application/vnd.github+json' },
-      cache: 'no-store',
-    });
-    if (!response.ok) return null;
-    const release = (await response.json()) as GitHubRelease;
-    const latestVersion = String(release.tag_name ?? '').replace(/^v/i, '');
-    if (!latestVersion || compareVersions(latestVersion, currentVersion) <= 0) {
+    const update = await check();
+    if (!update) {
       // Ya está actualizado: cualquier aviso pospuesto de versiones anteriores sobra.
       clearDismissedUpdate();
       return null;
     }
-
-    const assets = Array.isArray(release.assets) ? release.assets : [];
-    const setup =
-      assets.find((asset) => /setup\.exe$/i.test(asset.name ?? '')) ??
-      assets.find((asset) => /\.exe$/i.test(asset.name ?? '')) ??
-      assets.find((asset) => /\.msi$/i.test(asset.name ?? ''));
-    const downloadUrl =
-      setup?.browser_download_url ??
-      release.html_url ??
-      'https://github.com/EliezerAlt/lumen-video-editor/releases/latest';
-
-    return {
-      currentVersion,
-      latestVersion,
-      notes: release.body?.trim() || undefined,
-      downloadUrl,
+    const info: UpdateInfo = {
+      currentVersion: update.currentVersion,
+      latestVersion: update.version.replace(/^v/i, ''),
+      notes: update.body?.trim() || undefined,
     };
+    // `check()` reserva un recurso en Rust; si no se va a instalar hay que liberarlo.
+    await update.close();
+    return info;
   } catch {
     return null;
   }
+}
+
+/**
+ * Descarga la actualización firmada y la instala dentro de la app, sin que el
+ * usuario tenga que abrir ni ejecutar ningún instalador.
+ *
+ * En Windows el plugin ejecuta el instalador en silencio y el propio instalador
+ * reinicia Lumen al terminar; el proceso actual se cierra en ese momento, por lo
+ * que la promesa no llega a resolverse. En macOS/Linux se relanza la app aquí.
+ */
+export async function installUpdateNow(
+  onProgress: (progress: UpdateProgress) => void,
+): Promise<void> {
+  onProgress({ phase: 'checking', downloaded: 0, total: null });
+  const update = await check();
+  if (!update) {
+    throw new Error(
+      'No se encontró una actualización disponible. Inténtalo de nuevo en unos minutos.',
+    );
+  }
+
+  let downloaded = 0;
+  let total: number | null = null;
+  try {
+    await update.downloadAndInstall((event) => {
+      if (event.event === 'Started') {
+        total = event.data.contentLength ?? null;
+        downloaded = 0;
+        onProgress({ phase: 'downloading', downloaded, total });
+      } else if (event.event === 'Progress') {
+        downloaded += event.data.chunkLength;
+        onProgress({ phase: 'downloading', downloaded, total });
+      } else if (event.event === 'Finished') {
+        onProgress({ phase: 'installing', downloaded: total ?? downloaded, total });
+      }
+    });
+  } catch (error) {
+    // Si la descarga o la instalación fallan, liberamos el recurso del actualizador.
+    await update.close().catch(() => undefined);
+    throw error;
+  }
+
+  // En Windows el proceso ya se habrá cerrado dentro de `downloadAndInstall`.
+  onProgress({ phase: 'restarting', downloaded: total ?? downloaded, total });
+  await relaunch();
 }

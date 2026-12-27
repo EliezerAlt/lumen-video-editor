@@ -12,8 +12,14 @@ import ProjectsModal, { type LocalAccount, type SavedProjectMeta } from './compo
 import PropertiesPanel from './components/PropertiesPanel';
 import Timeline from './components/Timeline';
 import TopBar from './components/TopBar';
-import UpdateModal, { type UpdateInfo } from './components/UpdateModal';
-import { checkForUpdate, dismissUpdate, getAppVersion, isUpdateDismissed } from './update';
+import UpdateModal, { type UpdateInfo, type UpdateProgress } from './components/UpdateModal';
+import {
+  checkForUpdate,
+  dismissUpdate,
+  getAppVersion,
+  installUpdateNow,
+  isUpdateDismissed,
+} from './update';
 import type {
   AspectRatio,
   ClipPatch,
@@ -32,6 +38,7 @@ import {
   findClipAtTime,
   formatBytes,
   formatTime,
+  nextClipInTrack,
   projectDuration,
 } from './utils';
 
@@ -77,10 +84,16 @@ export default function App() {
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
 
-  // El cabezal también vive en un ref para leerlo desde callbacks/efectos sin closures obsoletos.
+  // El cabezal, el proyecto y el clip seleccionado también viven en refs para
+  // leerlos desde callbacks/efectos sin closures obsoletos.
   const playheadRef = useRef(playhead);
   playheadRef.current = playhead;
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const selectedClipIdRef = useRef(selectedClipId);
+  selectedClipIdRef.current = selectedClipId;
 
   const selectedClip = useMemo(
     () => (project ? findClip(project, selectedClipId) : null),
@@ -91,6 +104,10 @@ export default function App() {
     return project.assets.find((asset) => asset.id === selectedClip.asset_id) ?? null;
   }, [project, selectedClip]);
   const totalDuration = useMemo(() => (project ? projectDuration(project) : 0), [project]);
+  const hasNextClip = useMemo(
+    () => Boolean(project && selectedClip && nextClipInTrack(project, selectedClip.id)),
+    [project, selectedClip],
+  );
 
   // ----- Notificaciones ------------------------------------------------------
 
@@ -167,21 +184,19 @@ export default function App() {
     };
   }, []);
 
-  // «Actualizar ahora»: abre la descarga del instalador en el navegador del
-  // sistema (en el WebView un enlace target="_blank" no funciona de forma fiable).
+  // «Actualizar ahora»: descarga e instala la nueva versión dentro de la propia
+  // app (sin abrir el navegador ni ejecutar manualmente otro .exe). En Windows
+  // el instalador silencioso reinicia Lumen al terminar.
   const handleUpdateNow = useCallback(async () => {
-    if (!updateInfo) return;
+    if (!updateInfo || updateProgress) return;
+    setUpdateModalOpen(true);
     try {
-      await api.openExternalUrl(updateInfo.downloadUrl);
-      setUpdateModalOpen(false);
-      showToast(
-        'info',
-        `Abriendo la descarga de Lumen Video Editor v${updateInfo.latestVersion} en el navegador…`,
-      );
+      await installUpdateNow(setUpdateProgress);
     } catch (error) {
+      setUpdateProgress(null);
       reportError(error);
     }
-  }, [updateInfo, showToast, reportError]);
+  }, [updateInfo, updateProgress, reportError]);
 
   useEffect(() => {
     const onAddText = (event: Event) => {
@@ -427,15 +442,44 @@ export default function App() {
       setIsPlaying(false);
       return;
     }
-    // Si el cabezal está al final del clip, reiniciar desde su inicio.
+    const projectNow = projectRef.current;
+    // Si el cabezal está al final del clip, continuar con el siguiente clip de la
+    // pista (o reiniciar el clip si ya es el último tramo del timeline).
     if (playheadRef.current >= clipEnd(selectedClip) - 0.02) {
-      setPlayhead(selectedClip.timeline_start);
+      const next = projectNow ? nextClipInTrack(projectNow, selectedClip.id) : null;
+      if (next) {
+        setSelectedClipId(next.id);
+        setPlayhead(next.timeline_start);
+      } else {
+        setPlayhead(selectedClip.timeline_start);
+      }
       setSeekToken((n) => n + 1);
     }
     setIsPlaying(true);
   }, [selectedClip, selectedAsset, isPlaying]);
 
-  const handleEnded = useCallback(() => setIsPlaying(false), []);
+  /**
+   * Fin natural de un clip en la vista previa: si la pista tiene un clip
+   * siguiente, se selecciona y se sigue reproduciendo sin pausar hasta agotar
+   * la pista (el último tramo de video de la timeline). Si era el último, se
+   * detiene la reproducción al final.
+   */
+  const handleEnded = useCallback(() => {
+    const projectNow = projectRef.current;
+    const currentId = selectedClipIdRef.current;
+    const current = projectNow && currentId ? findClip(projectNow, currentId) : null;
+    const next = projectNow && current ? nextClipInTrack(projectNow, current.id) : null;
+    if (next) {
+      setSelectedClipId(next.id);
+      setPlayhead(next.timeline_start);
+      setSeekToken((n) => n + 1);
+      setIsPlaying(true);
+      return;
+    }
+    setIsPlaying(false);
+  }, []);
+
+  const handlePlaybackFailed = useCallback(() => setIsPlaying(false), []);
   const handleTimeUpdate = useCallback((timelineTime: number) => setPlayhead(timelineTime), []);
 
   // ----- Ajustes de exportación ----------------------------------------------
@@ -815,6 +859,7 @@ export default function App() {
         account={account}
         version={appVersion}
         updateInfo={updateInfo}
+        updating={Boolean(updateProgress)}
         onUpdateNow={() => void handleUpdateNow()}
         onCreateProject={() => setView('editor')}
         onOpenFile={() => {
@@ -917,12 +962,14 @@ export default function App() {
               isPlaying={isPlaying}
               seekToken={seekToken}
               totalDuration={totalDuration}
+              hasNextClip={hasNextClip}
               textOverlay={textOverlay?.text ?? null}
               overlays={previewOverlays}
               onClearText={() => setTextOverlay(null)}
               onTogglePlay={togglePlay}
               onTimeUpdate={handleTimeUpdate}
               onEnded={handleEnded}
+              onPlaybackFailed={handlePlaybackFailed}
               onAspectChange={(aspect) => void changeAspect(aspect)}
             />
           </div>
@@ -1032,6 +1079,7 @@ export default function App() {
       {updateInfo && updateModalOpen && (
         <UpdateModal
           update={updateInfo}
+          progress={updateProgress}
           onUpdateNow={() => void handleUpdateNow()}
           onClose={() => {
             dismissUpdate(updateInfo.latestVersion);

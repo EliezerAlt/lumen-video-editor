@@ -30,6 +30,10 @@ use tauri::Manager;
 pub fn run() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // Actualizador integrado: descarga el instalador firmado, lo ejecuta en
+        // silencio y la app se reinicia con la nueva versión (sin .exe manual).
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             // En producción, FFmpeg/FFprobe viajan dentro del instalador y se
             // resuelven desde el directorio de recursos; en desarrollo o si no

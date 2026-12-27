@@ -2541,9 +2541,14 @@ input[type='range']::-moz-range-thumb {
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-.preset-row:hover:not(:disabled) {
+.preset-row:hover:not(:disabled),
+.preset-row.active {
   border-color: var(--cyan);
   background: var(--panel-3);
+}
+
+.preset-row.active {
+  background: rgba(34, 211, 238, 0.1);
 }
 
 .preset-row:disabled {

@@ -32,8 +32,8 @@ use uuid::Uuid;
 
 use crate::error::{AppError, Result};
 use crate::models::{
-    Clip, MediaAsset, MediaKind, OutputFormat, TrackKind, VideoCodec, MAX_OVERLAY_SCALE, MAX_SPEED,
-    MAX_VOLUME, MIN_OVERLAY_SCALE, MIN_SPEED,
+    Clip, MediaAsset, MediaKind, OutputFormat, TrackKind, VideoCodec, VoiceEffect,
+    MAX_OVERLAY_SCALE, MAX_SPEED, MAX_VOLUME, MIN_OVERLAY_SCALE, MIN_SPEED,
 };
 
 use super::{
@@ -565,6 +565,37 @@ fn atempo_chain(speed: f64) -> Vec<String> {
     filters
 }
 
+/// Filtros FFmpeg del modificador de voz del clip (`None` no añade nada).
+///
+/// Los mismos efectos se reproducen en la vista previa con Web Audio
+/// (`src/voiceEffects.ts`), así que ambos caminos deben sonar parecidos.
+fn build_voice_filter(effect: VoiceEffect) -> Option<&'static str> {
+    match effect {
+        VoiceEffect::None => None,
+        // Refuerzo de graves y agudos apagados.
+        VoiceEffect::Grave => Some("bass=g=7:f=110,treble=g=-3:f=3200,lowpass=f=9000"),
+        // Agudos brillantes y graves recortados.
+        VoiceEffect::Aguda => Some("highpass=f=180,bass=g=-3:f=120,treble=g=6:f=2800"),
+        // Banda telefónica clásica.
+        VoiceEffect::Telefono => Some("highpass=f=300,lowpass=f=3400"),
+        // Radio: banda estrecha, saturación suave, compresión y refuerzo.
+        VoiceEffect::Radio => Some(
+            "highpass=f=450,lowpass=f=3000,\
+             asoftclip=type=tanh:threshold=0.6,\
+             acompressor=threshold=-18dB:ratio=4:attack=5:release=80:makeup=2,\
+             volume=1.2",
+        ),
+        // Eco con dos repeticiones.
+        VoiceEffect::Eco => Some("aecho=0.8:0.85:250|500:0.35|0.18"),
+        // Cueva: tres reflejos y agudos apagados.
+        VoiceEffect::Cueva => Some("aecho=0.8:0.9:120|240|360:0.45|0.3|0.15,lowpass=f=3500"),
+        // Coro: dos voces ligeramente moduladas.
+        VoiceEffect::Coro => Some("chorus=0.7:0.9:55|70:0.4|0.32:0.25|0.4:2|1.8"),
+        // Robot: modulación de amplitud metálica.
+        VoiceEffect::Robot => Some("tremolo=f=30:d=0.9"),
+    }
+}
+
 /// Cadena de filtros de audio del clip (para recursos que sí tienen audio).
 fn build_audio_filter(clip: &Clip) -> String {
     let timeline_duration = clip.timeline_duration();
@@ -572,6 +603,9 @@ fn build_audio_filter(clip: &Clip) -> String {
     filters.push(format!("aresample={AUDIO_RATE}"));
     filters.push("asetpts=PTS-STARTPTS".to_string());
     filters.extend(atempo_chain(clip.safe_speed()));
+    if let Some(voice) = build_voice_filter(clip.voice_effect) {
+        filters.push(voice.to_string());
+    }
     let gain = if clip.muted {
         0.0
     } else {
@@ -584,6 +618,15 @@ fn build_audio_filter(clip: &Clip) -> String {
     if clip.fade_out > 1e-9 {
         let start = (timeline_duration - clip.fade_out).max(0.0);
         filters.push(format!("afade=t=out:st={start:.3}:d={:.3}", clip.fade_out));
+    }
+    // Los efectos con cola (eco, cueva, coro) pueden alargar el audio más allá
+    // de la duración del clip; se recorta para que el segmento dure exactamente
+    // lo mismo que su video y el timeline no se desfase.
+    if clip.has_voice_effect() {
+        filters.push(format!(
+            "atrim=duration={:.3},asetpts=PTS-STARTPTS",
+            timeline_duration.max(0.01)
+        ));
     }
     filters.join(",")
 }
@@ -1681,6 +1724,7 @@ mod tests {
             speed,
             volume,
             muted,
+            voice_effect: VoiceEffect::None,
             rotation: 0,
             flip_h: false,
             flip_v: false,
@@ -1809,6 +1853,36 @@ mod tests {
         // Por encima de +20 dB se limita al máximo permitido.
         let clamped = build_audio_filter(&plain_clip(1.0, 25.0, false));
         assert!(clamped.contains("volume=10.0000"), "{clamped}");
+    }
+
+    #[test]
+    fn audio_filter_applies_each_voice_effect_and_trims_the_tail() {
+        // Sin efecto no se añade ningún filtro de voz ni recorte extra.
+        let plain = plain_clip(1.0, 1.0, false);
+        let chain = build_audio_filter(&plain);
+        assert!(!chain.contains("atrim="), "{chain}");
+
+        let expected: [(VoiceEffect, &str); 8] = [
+            (VoiceEffect::Grave, "bass=g=7:f=110"),
+            (VoiceEffect::Aguda, "treble=g=6:f=2800"),
+            (VoiceEffect::Telefono, "highpass=f=300,lowpass=f=3400"),
+            (VoiceEffect::Radio, "asoftclip=type=tanh"),
+            (VoiceEffect::Eco, "aecho=0.8:0.85:250|500"),
+            (VoiceEffect::Cueva, "aecho=0.8:0.9:120|240|360"),
+            (VoiceEffect::Coro, "chorus=0.7:0.9:55|70"),
+            (VoiceEffect::Robot, "tremolo=f=30:d=0.9"),
+        ];
+        for (effect, needle) in expected {
+            let mut clip = plain_clip(1.0, 1.0, false);
+            clip.voice_effect = effect;
+            let chain = build_audio_filter(&clip);
+            assert!(chain.contains(needle), "{effect:?} => {chain}");
+            // El clip dura 4 s en el timeline: la cola de eco/coro se recorta.
+            assert!(
+                chain.ends_with("atrim=duration=4.000,asetpts=PTS-STARTPTS"),
+                "{effect:?} => {chain}"
+            );
+        }
     }
 
     #[test]
@@ -1967,6 +2041,7 @@ mod tests {
             trim_end: Some(2.5),
             speed: Some(1.5),
             volume: Some(0.8),
+            voice_effect: Some(VoiceEffect::Radio),
             rotation: Some(90),
             flip_h: Some(true),
             brightness: Some(0.1),

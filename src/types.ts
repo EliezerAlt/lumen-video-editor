@@ -27,6 +27,18 @@ export interface MediaAsset {
   thumbnail_time: number;
 }
 
+/** Modificadores de voz disponibles (deben coincidir con `VoiceEffect` en Rust). */
+export type VoiceEffectId =
+  | 'none'
+  | 'grave'
+  | 'aguda'
+  | 'telefono'
+  | 'radio'
+  | 'eco'
+  | 'cueva'
+  | 'coro'
+  | 'robot';
+
 export interface Clip {
   id: string;
   asset_id: string;
@@ -37,6 +49,8 @@ export interface Clip {
   speed: number;
   volume: number;
   muted: boolean;
+  /** Efecto de voz aplicado al audio del clip. */
+  voice_effect: VoiceEffectId;
   /** Rotación en sentido horario: 0, 90, 180 o 270 grados. */
   rotation: number;
   flip_h: boolean;
@@ -109,6 +123,7 @@ export interface ClipPatch {
   speed?: number;
   volume?: number;
   muted?: boolean;
+  voice_effect?: VoiceEffectId;
   name?: string;
   rotation?: number;
   flip_h?: boolean;

@@ -196,6 +196,24 @@ export function clipHasEffects(clip: Clip): boolean {
     Math.abs(clip.contrast - 1) > 1e-9 ||
     Math.abs(clip.saturation - 1) > 1e-9 ||
     clip.fade_in > 1e-9 ||
-    clip.fade_out > 1e-9
+    clip.fade_out > 1e-9 ||
+    clip.voice_effect !== 'none'
   );
+}
+
+/**
+ * Siguiente clip reproducible dentro de la misma pista que `clipId` (o `null` si
+ * ya es el último). Los clips de una pista son contiguos, así que basta con el
+ * siguiente de la lista.
+ */
+export function nextClipInTrack(project: Project, clipId: string): Clip | null {
+  for (const track of project.tracks) {
+    const index = track.clips.findIndex((clip) => clip.id === clipId);
+    if (index < 0) continue;
+    const current = track.clips[index];
+    const next = track.clips[index + 1] ?? null;
+    if (!next) return null;
+    return next.timeline_start >= clipEnd(current) - 1e-4 ? next : null;
+  }
+  return null;
 }

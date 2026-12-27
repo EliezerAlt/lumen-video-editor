@@ -1,6 +1,6 @@
 [package]
 name = "clipforge"
-version = "1.0.5"
+version = "1.0.6"
 description = "Lumen Video Editor — editor de video ligero, rápido y multiplataforma (cortes ágiles + exportación 9:16 / 16:9)"
 authors = ["EliezerAlt"]
 edition = "2021"
@@ -22,6 +22,9 @@ tauri-build = { version = "2.8", features = [] }
 # --- Escritorio / IPC ---
 tauri = { version = "2.13", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2.9"
+# Actualizaciones dentro de la app (descarga + instalación silenciosa + reinicio).
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 # --- Serialización (proyecto .clipforge, comandos IPC, salida de ffprobe) ---
 serde = { version = "1.0", features = ["derive"] }
