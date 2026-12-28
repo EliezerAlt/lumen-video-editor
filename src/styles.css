@@ -708,6 +708,16 @@ input[type='range']::-moz-range-thumb {
   cursor: pointer;
 }
 
+.preview-video.canvas-editable {
+  cursor: grab;
+  touch-action: none;
+}
+
+.preview-video.canvas-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
 .preview-overlay-video {
   display: block;
   height: auto;
@@ -1235,8 +1245,11 @@ input[type='range']::-moz-range-thumb {
 }
 
 .timeline-toolbar .btn {
-  min-width: 36px;
-  height: 32px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 12px;
 }
 
 /* Zoom control */
@@ -1690,18 +1703,6 @@ input[type='range']::-moz-range-thumb {
 .chip-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.prop-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.prop-actions .btn {
-  flex: 1;
-  height: 36px;
-  padding: 0 8px;
-  font-size: 12px;
 }
 
 .empty-props {

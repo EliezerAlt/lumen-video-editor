@@ -34,7 +34,7 @@ const COLOR_PRESETS: { name: string; desc: string; patch: ClipPatch; swatch: str
   {
     name: 'Original',
     desc: 'Restablecer color',
-    patch: { brightness: 0, contrast: 1, saturation: 1 },
+    patch: { brightness: 0, contrast: 1, saturation: 1, color_intensity: 1 },
     swatch: 'linear-gradient(135deg, #334155, #64748b)',
   },
   {
@@ -308,6 +308,12 @@ export default function MediaPanel({
                 brightness: 0,
                 contrast: 1,
                 saturation: 1,
+                color_intensity: 1,
+                canvas_scale: 1,
+                canvas_x: 0,
+                canvas_y: 0,
+                voice_effect: 'none',
+                voice_intensity: 1,
                 muted: false,
                 volume: 1,
               })

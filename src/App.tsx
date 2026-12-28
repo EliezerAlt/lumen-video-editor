@@ -1,4 +1,5 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ask, open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 
 import { api, normalizeError } from './api';
@@ -795,6 +796,25 @@ export default function App() {
 
   // ----- Atajos de teclado ---------------------------------------------------
 
+  /** F11: alterna la pantalla completa del editor (ventana Tauri nativa). */
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      const win = getCurrentWindow();
+      const isFullscreen = await win.isFullscreen();
+      await win.setFullscreen(!isFullscreen);
+    } catch {
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+        } else {
+          await document.documentElement.requestFullscreen();
+        }
+      } catch {
+        // El entorno no permite cambiar el modo de pantalla completa.
+      }
+    }
+  }, []);
+
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -805,6 +825,12 @@ export default function App() {
             target.tagName === 'SELECT' ||
             target.isContentEditable),
       );
+
+      if (event.key === 'F11' || event.code === 'F11') {
+        event.preventDefault();
+        if (!event.repeat) void toggleFullscreen();
+        return;
+      }
 
       if (exportDialogOpen) return;
       if (event.ctrlKey || event.metaKey) {
@@ -846,6 +872,7 @@ export default function App() {
     openExportDialog,
     handleSaveProject,
     handleOpenProject,
+    toggleFullscreen,
   ]);
 
   // ----- Render --------------------------------------------------------------
@@ -971,6 +998,10 @@ export default function App() {
               onEnded={handleEnded}
               onPlaybackFailed={handlePlaybackFailed}
               onAspectChange={(aspect) => void changeAspect(aspect)}
+              onPatchClip={(clipId, patch) => {
+                void patchClip(clipId, patch);
+              }}
+              canvasEditable={selectedTrackKind === 'video'}
             />
           </div>
 
@@ -1000,10 +1031,7 @@ export default function App() {
             trackKind={selectedTrackKind}
             busy={exporting}
             onPatchClip={patchClip}
-            onDuplicate={() => void duplicateSelectedClip()}
             onOpenExport={openExportDialog}
-            onSplit={() => void splitAtPlayhead()}
-            onDelete={() => void deleteSelectedClip()}
           />
         </main>
       )}

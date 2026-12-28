@@ -41,6 +41,14 @@ pub const MAX_BRIGHTNESS: f64 = 1.0;
 pub const MAX_CONTRAST: f64 = 2.0;
 /// Saturación máxima del filtro de color (1.0 = sin cambio).
 pub const MAX_SATURATION: f64 = 3.0;
+/// Escala mínima del video dentro del lienzo (1.0 = encaje original).
+pub const MIN_CANVAS_SCALE: f64 = 0.1;
+/// Escala máxima del video dentro del lienzo.
+pub const MAX_CANVAS_SCALE: f64 = 3.0;
+/// Desplazamiento máximo del video respecto al centro (porcentaje del cuadro).
+pub const MAX_CANVAS_OFFSET: f64 = 100.0;
+/// Intensidad máxima de un efecto configurable (1.0 = efecto completo).
+pub const MAX_EFFECT_INTENSITY: f64 = 1.0;
 /// Tolerancia para comparaciones de tiempo (1 ms).
 pub const CLIP_EPSILON: f64 = 1e-3;
 
@@ -408,6 +416,29 @@ pub struct Clip {
     /// Ancho de la superposición en porcentaje del ancho del cuadro (`5..=100`).
     #[serde(default = "default_overlay_scale")]
     pub overlay_scale: f64,
+    /// Escala del video dentro del lienzo (`0.1..=3.0`, 1.0 = encaje original).
+    #[serde(default = "default_canvas_scale")]
+    pub canvas_scale: f64,
+    /// Desplazamiento horizontal del video en % del ancho del cuadro (`-100..=100`).
+    #[serde(default)]
+    pub canvas_x: f64,
+    /// Desplazamiento vertical del video en % del alto del cuadro (`-100..=100`).
+    #[serde(default)]
+    pub canvas_y: f64,
+    /// Intensidad del ajuste de color (`0.0..=1.0`, 1.0 = efecto completo).
+    #[serde(default = "default_effect_intensity")]
+    pub color_intensity: f64,
+    /// Intensidad del modificador de voz (`0.0..=1.0`, 1.0 = efecto completo).
+    #[serde(default = "default_effect_intensity")]
+    pub voice_intensity: f64,
+}
+
+fn default_canvas_scale() -> f64 {
+    1.0
+}
+
+fn default_effect_intensity() -> f64 {
+    1.0
 }
 
 fn default_overlay_x() -> f64 {
@@ -470,11 +501,69 @@ impl Clip {
             overlay_x: default_overlay_x(),
             overlay_y: default_overlay_y(),
             overlay_scale: default_overlay_scale(),
+            canvas_scale: default_canvas_scale(),
+            canvas_x: 0.0,
+            canvas_y: 0.0,
+            color_intensity: default_effect_intensity(),
+            voice_intensity: default_effect_intensity(),
         }
+    }
+
+    /// Escala del lienzo saneada (`MIN_CANVAS_SCALE..=MAX_CANVAS_SCALE`).
+    pub fn safe_canvas_scale(&self) -> f64 {
+        if self.canvas_scale.is_finite() {
+            self.canvas_scale.clamp(MIN_CANVAS_SCALE, MAX_CANVAS_SCALE)
+        } else {
+            1.0
+        }
+    }
+
+    /// `true` si el video tiene escala o posición personalizadas dentro del lienzo.
+    pub fn has_canvas_transform(&self) -> bool {
+        (self.safe_canvas_scale() - 1.0).abs() > 1e-6
+            || (self.canvas_x.is_finite() && self.canvas_x.abs() > 1e-6)
+            || (self.canvas_y.is_finite() && self.canvas_y.abs() > 1e-6)
+    }
+
+    /// Intensidad saneada del ajuste de color (`0.0..=1.0`).
+    pub fn safe_color_intensity(&self) -> f64 {
+        if self.color_intensity.is_finite() {
+            self.color_intensity.clamp(0.0, MAX_EFFECT_INTENSITY)
+        } else {
+            1.0
+        }
+    }
+
+    /// Intensidad saneada del modificador de voz (`0.0..=1.0`).
+    pub fn safe_voice_intensity(&self) -> f64 {
+        if self.voice_intensity.is_finite() {
+            self.voice_intensity.clamp(0.0, MAX_EFFECT_INTENSITY)
+        } else {
+            1.0
+        }
+    }
+
+    /// Ajustes de color efectivos tras aplicar `color_intensity`:
+    /// `(brillo, contraste, saturación)`. Con intensidad 0 devuelve los neutros.
+    pub fn effective_color(&self) -> (f64, f64, f64) {
+        let k = self.safe_color_intensity();
+        let brightness = if self.brightness.is_finite() { self.brightness } else { 0.0 };
+        let contrast = if self.contrast.is_finite() { self.contrast } else { 1.0 };
+        let saturation = if self.saturation.is_finite() { self.saturation } else { 1.0 };
+        let round3 = |value: f64| (value * 1000.0).round() / 1000.0;
+        let round2 = |value: f64| (value * 100.0).round() / 100.0;
+        (
+            round3(brightness * k),
+            round2(1.0 + (contrast - 1.0) * k),
+            round2(1.0 + (saturation - 1.0) * k),
+        )
     }
 
     /// `true` si el clip tiene algún ajuste de color/brillo/saturación distinto del original.
     pub fn has_color_adjustments(&self) -> bool {
+        if self.safe_color_intensity() <= 1e-9 {
+            return false;
+        }
         self.brightness.abs() > 1e-9
             || (self.contrast - 1.0).abs() > 1e-9
             || (self.saturation - 1.0).abs() > 1e-9
@@ -485,15 +574,16 @@ impl Clip {
         self.rotation.rem_euclid(360) != 0 || self.flip_h || self.flip_v
     }
 
-    /// `true` si el clip tiene un efecto de voz distinto del original.
+    /// `true` si el clip tiene un efecto de voz distinto del original (y audible).
     pub fn has_voice_effect(&self) -> bool {
-        self.voice_effect != VoiceEffect::None
+        self.voice_effect != VoiceEffect::None && self.safe_voice_intensity() > 1e-9
     }
 
-    /// `true` si el clip tiene cualquier efecto visual (geometría, color o fundido).
+    /// `true` si el clip tiene cualquier efecto visual (geometría, color, lienzo o fundido).
     pub fn has_visual_effects(&self) -> bool {
         self.has_geometry_effects()
             || self.has_color_adjustments()
+            || self.has_canvas_transform()
             || self.fade_in > 1e-9
             || self.fade_out > 1e-9
     }
@@ -636,6 +726,46 @@ impl Clip {
         {
             return Err(format!("saturación fuera de rango (0.0–{MAX_SATURATION})"));
         }
+        if !self.canvas_scale.is_finite()
+            || self.canvas_scale < MIN_CANVAS_SCALE - CLIP_EPSILON
+            || self.canvas_scale > MAX_CANVAS_SCALE + CLIP_EPSILON
+        {
+            return Err(format!(
+                "escala de lienzo fuera de rango ({MIN_CANVAS_SCALE}–{MAX_CANVAS_SCALE})"
+            ));
+        }
+        if !self.canvas_x.is_finite()
+            || self.canvas_x < -MAX_CANVAS_OFFSET - CLIP_EPSILON
+            || self.canvas_x > MAX_CANVAS_OFFSET + CLIP_EPSILON
+        {
+            return Err(format!(
+                "posición horizontal del lienzo fuera de rango (-{MAX_CANVAS_OFFSET}–{MAX_CANVAS_OFFSET})"
+            ));
+        }
+        if !self.canvas_y.is_finite()
+            || self.canvas_y < -MAX_CANVAS_OFFSET - CLIP_EPSILON
+            || self.canvas_y > MAX_CANVAS_OFFSET + CLIP_EPSILON
+        {
+            return Err(format!(
+                "posición vertical del lienzo fuera de rango (-{MAX_CANVAS_OFFSET}–{MAX_CANVAS_OFFSET})"
+            ));
+        }
+        if !self.color_intensity.is_finite()
+            || self.color_intensity < -CLIP_EPSILON
+            || self.color_intensity > MAX_EFFECT_INTENSITY + CLIP_EPSILON
+        {
+            return Err(format!(
+                "intensidad del color fuera de rango (0.0–{MAX_EFFECT_INTENSITY})"
+            ));
+        }
+        if !self.voice_intensity.is_finite()
+            || self.voice_intensity < -CLIP_EPSILON
+            || self.voice_intensity > MAX_EFFECT_INTENSITY + CLIP_EPSILON
+        {
+            return Err(format!(
+                "intensidad de voz fuera de rango (0.0–{MAX_EFFECT_INTENSITY})"
+            ));
+        }
         if !self.fade_in.is_finite()
             || !self.fade_out.is_finite()
             || self.fade_in < 0.0
@@ -677,6 +807,11 @@ pub struct ClipPatch {
     pub overlay_x: Option<f64>,
     pub overlay_y: Option<f64>,
     pub overlay_scale: Option<f64>,
+    pub canvas_scale: Option<f64>,
+    pub canvas_x: Option<f64>,
+    pub canvas_y: Option<f64>,
+    pub color_intensity: Option<f64>,
+    pub voice_intensity: Option<f64>,
 }
 
 /// Pista del timeline: una secuencia ordenada de clips sin huecos.
@@ -1331,6 +1466,46 @@ impl Project {
             next.overlay_scale =
                 (overlay_scale.clamp(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE) * 10.0).round() / 10.0;
         }
+        if let Some(canvas_scale) = patch.canvas_scale {
+            if !canvas_scale.is_finite() {
+                return Err("La escala del lienzo debe ser un número válido.".into());
+            }
+            next.canvas_scale = (canvas_scale.clamp(MIN_CANVAS_SCALE, MAX_CANVAS_SCALE) * 100.0)
+                .round()
+                / 100.0;
+        }
+        if let Some(canvas_x) = patch.canvas_x {
+            if !canvas_x.is_finite() {
+                return Err("La posición horizontal del lienzo no es válida.".into());
+            }
+            next.canvas_x = (canvas_x.clamp(-MAX_CANVAS_OFFSET, MAX_CANVAS_OFFSET) * 10.0)
+                .round()
+                / 10.0;
+        }
+        if let Some(canvas_y) = patch.canvas_y {
+            if !canvas_y.is_finite() {
+                return Err("La posición vertical del lienzo no es válida.".into());
+            }
+            next.canvas_y = (canvas_y.clamp(-MAX_CANVAS_OFFSET, MAX_CANVAS_OFFSET) * 10.0)
+                .round()
+                / 10.0;
+        }
+        if let Some(color_intensity) = patch.color_intensity {
+            if !color_intensity.is_finite() {
+                return Err("La intensidad del color debe ser un número válido.".into());
+            }
+            next.color_intensity = (color_intensity.clamp(0.0, MAX_EFFECT_INTENSITY) * 100.0)
+                .round()
+                / 100.0;
+        }
+        if let Some(voice_intensity) = patch.voice_intensity {
+            if !voice_intensity.is_finite() {
+                return Err("La intensidad de voz debe ser un número válido.".into());
+            }
+            next.voice_intensity = (voice_intensity.clamp(0.0, MAX_EFFECT_INTENSITY) * 100.0)
+                .round()
+                / 100.0;
+        }
 
         let requested_start = patch.trim_start.unwrap_or(next.trim_start);
         let requested_end = patch.trim_end.unwrap_or(next.trim_end);
@@ -1904,6 +2079,10 @@ mod tests {
         assert_eq!(clip.saturation, 1.0);
         assert_eq!(clip.brightness, 0.0);
         assert_eq!((clip.fade_in, clip.fade_out), (0.0, 0.0));
+        assert_eq!(clip.canvas_scale, 1.0);
+        assert_eq!((clip.canvas_x, clip.canvas_y), (0.0, 0.0));
+        assert_eq!((clip.color_intensity, clip.voice_intensity), (1.0, 1.0));
+        assert!(!clip.has_canvas_transform());
         assert_eq!(project.export.aspect, AspectRatio::Portrait);
         assert_eq!(project.export.format, OutputFormat::Mp4);
         assert_eq!(project.export.codec, VideoCodec::H264);
@@ -1956,6 +2135,71 @@ mod tests {
             .update_clip(&clip.id, ClipPatch::default())
             .expect("patch vacío");
         assert_eq!(kept.voice_effect, VoiceEffect::Robot);
+    }
+
+    #[test]
+    fn canvas_transform_and_effect_intensities_are_sanitized() {
+        let (mut project, clip) = project_with_clip(5.0);
+        let updated = project
+            .update_clip(
+                &clip.id,
+                ClipPatch {
+                    canvas_scale: Some(1.756),
+                    canvas_x: Some(150.0),
+                    canvas_y: Some(-45.26),
+                    color_intensity: Some(0.4),
+                    voice_intensity: Some(2.0),
+                    brightness: Some(0.5),
+                    contrast: Some(1.5),
+                    saturation: Some(1.8),
+                    voice_effect: Some(VoiceEffect::Eco),
+                    ..Default::default()
+                },
+            )
+            .expect("patch de lienzo e intensidades");
+        assert_eq!(updated.canvas_scale, 1.76);
+        assert_eq!(updated.canvas_x, 100.0);
+        assert_eq!(updated.canvas_y, -45.3);
+        assert_eq!(updated.color_intensity, 0.4);
+        assert_eq!(updated.voice_intensity, 1.0);
+        assert!(updated.has_canvas_transform());
+        // Con intensidad 0.4 el ajuste de color se mezcla con el original.
+        let (brightness, contrast, saturation) = updated.effective_color();
+        assert!((brightness - 0.2).abs() < 1e-6, "{brightness}");
+        assert!((contrast - 1.2).abs() < 1e-6, "{contrast}");
+        assert!((saturation - 1.32).abs() < 1e-6, "{saturation}");
+        project.validate().expect("proyecto válido con lienzo");
+
+        // Intensidad 0: color y voz vuelven al original (sin efecto activo).
+        let off = project
+            .update_clip(
+                &clip.id,
+                ClipPatch {
+                    color_intensity: Some(0.0),
+                    voice_intensity: Some(0.0),
+                    ..Default::default()
+                },
+            )
+            .expect("intensidades a cero");
+        assert!(!off.has_color_adjustments());
+        assert!(!off.has_voice_effect());
+        assert_eq!(off.effective_color(), (0.0, 1.0, 1.0));
+
+        let low = project
+            .update_clip(
+                &clip.id,
+                ClipPatch {
+                    canvas_scale: Some(0.01),
+                    canvas_x: Some(-500.0),
+                    canvas_y: Some(500.0),
+                    ..Default::default()
+                },
+            )
+            .expect("límites de lienzo");
+        assert_eq!(low.canvas_scale, MIN_CANVAS_SCALE);
+        assert_eq!(low.canvas_x, -MAX_CANVAS_OFFSET);
+        assert_eq!(low.canvas_y, MAX_CANVAS_OFFSET);
+        project.validate().expect("proyecto válido en límites");
     }
 
     #[test]

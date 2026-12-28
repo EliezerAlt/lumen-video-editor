@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 
 import { assetUrl } from '../api';
-import type { AspectRatio, Clip, MediaAsset, PreviewOverlay, VoiceEffectId } from '../types';
+import type {
+  AspectRatio,
+  Clip,
+  ClipPatch,
+  MediaAsset,
+  PreviewOverlay,
+  VoiceEffectId,
+} from '../types';
 import { createVoiceEffectChain, type VoiceEffectChain } from '../voiceEffects';
 import {
   aspectOption,
   clamp,
   clipDuration,
+  clipIntensity,
   fadeOverlayOpacity,
   formatTime,
   normalizeRotation,
@@ -37,6 +45,10 @@ interface PreviewProps {
   /** El navegador no pudo iniciar la reproducción (no es el fin natural del clip). */
   onPlaybackFailed?: () => void;
   onAspectChange: (aspect: AspectRatio) => void;
+  /** Aplica cambios al clip seleccionado (arrastrar/centrar el video en el lienzo). */
+  onPatchClip?: (clipId: string, patch: ClipPatch) => void;
+  /** `true` si el clip seleccionado es de la pista de video y se puede mover en el lienzo. */
+  canvasEditable?: boolean;
 }
 
 /**
@@ -156,6 +168,8 @@ export default function Preview({
   onEnded,
   onPlaybackFailed,
   onAspectChange,
+  onPatchClip,
+  canvasEditable = false,
 }: PreviewProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -165,8 +179,26 @@ export default function Preview({
     gain: GainNode;
     voice: VoiceEffectChain;
     effect: VoiceEffectId;
+    intensity: number;
     video: HTMLVideoElement;
   } | null>(null);
+  // Arrastre del video dentro del lienzo: posición provisional mientras se mueve
+  // y úlitmo valor calculado (para confirmarlo al soltar).
+  const [canvasDrag, setCanvasDrag] = useState<{ clipId: string; x: number; y: number } | null>(
+    null,
+  );
+  const canvasDragRef = useRef<{
+    clipId: string;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    baseX: number;
+    baseY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressCanvasClickRef = useRef(false);
   const clipRef = useRef<Clip | null>(clip);
   const playheadRef = useRef(playhead);
   // Evita que el fin de un clip se notifique dos veces (RAF + evento timeupdate).
@@ -276,21 +308,23 @@ export default function Preview({
     const video = videoRef.current;
     if (!video || !clip) return;
     const effect = clip.voice_effect ?? 'none';
+    const intensity = clipIntensity(clip.voice_intensity);
     // Reutiliza el grafo si es el mismo elemento <video> (StrictMode vuelve a
     // ejecutar el efecto); un <video> solo puede conectarse a un AudioContext.
     if (existing && existing.video === video && existing.ctx.state !== 'closed') {
-      if (existing.effect !== effect) {
+      if (existing.effect !== effect || Math.abs(existing.intensity - intensity) > 1e-4) {
         try {
           existing.source.disconnect();
         } catch {
           // Ya estaba desconectado.
         }
         existing.voice.cleanup();
-        const voice = createVoiceEffectChain(existing.ctx, effect);
+        const voice = createVoiceEffectChain(existing.ctx, effect, intensity);
         existing.source.connect(voice.input);
         voice.output.connect(existing.gain);
         existing.voice = voice;
         existing.effect = effect;
+        existing.intensity = intensity;
       }
       return;
     }
@@ -308,36 +342,38 @@ export default function Preview({
         const source = ctx.createMediaElementSource(video);
         const gain = ctx.createGain();
         gain.connect(ctx.destination);
-        const voice = createVoiceEffectChain(ctx, effect);
+        const voice = createVoiceEffectChain(ctx, effect, intensity);
         source.connect(voice.input);
         voice.output.connect(gain);
-        audioGraphRef.current = { ctx, source, gain, voice, effect, video };
+        audioGraphRef.current = { ctx, source, gain, voice, effect, intensity, video };
       }
     } catch {
       audioGraphRef.current = null;
     }
   }, [hasClip]);
 
-  // 1c) Cambio del modificador de voz sin recargar el video: se reemplaza solo
-  //     el tramo de filtros entre la fuente y la ganancia de volumen.
+  // 1c) Cambio del modificador de voz o de su intensidad sin recargar el video:
+  //     se reemplaza solo el tramo de filtros entre la fuente y la ganancia.
   useEffect(() => {
     const video = videoRef.current;
     const graph = audioGraphRef.current;
     if (!video || !clip || !graph || graph.video !== video) return;
     const effect = clip.voice_effect ?? 'none';
-    if (graph.effect === effect) return;
+    const intensity = clipIntensity(clip.voice_intensity);
+    if (graph.effect === effect && Math.abs(graph.intensity - intensity) <= 1e-4) return;
     try {
       graph.source.disconnect();
     } catch {
       // Ya estaba desconectado.
     }
     graph.voice.cleanup();
-    const voice = createVoiceEffectChain(graph.ctx, effect);
+    const voice = createVoiceEffectChain(graph.ctx, effect, intensity);
     graph.source.connect(voice.input);
     voice.output.connect(graph.gain);
     graph.voice = voice;
     graph.effect = effect;
-  }, [clip?.voice_effect, clip?.id]);
+    graph.intensity = intensity;
+  }, [clip?.voice_effect, clip?.voice_intensity, clip?.id]);
 
   // 2) La vista previa reproduce a la velocidad y volumen del clip.
   //    Volumen: ganancia lineal real (0.1 = -20 dB, 10 = +20 dB) con Web Audio;
@@ -460,6 +496,10 @@ export default function Preview({
   const frame = aspectOption(aspect);
   const fadeOpacity = clip ? fadeOverlayOpacity(clip, playhead) : 0;
   const frameRatio = frame.width / frame.height;
+  const liveCanvas = clip && canvasDrag && canvasDrag.clipId === clip.id ? canvasDrag : null;
+  const transformClip =
+    clip && liveCanvas ? { ...clip, canvas_x: liveCanvas.x, canvas_y: liveCanvas.y } : clip;
+  const canvasDraggable = Boolean(canvasEditable && !isAudio && clip && onPatchClip);
   let frameStyle: CSSProperties = { aspectRatio: `${frame.width} / ${frame.height}` };
   if (stage.width > 0 && stage.height > 0) {
     let width = stage.width;
@@ -479,18 +519,105 @@ export default function Preview({
             <>
               <video
                 ref={videoRef}
-                className="preview-video"
+                className={`preview-video ${canvasDraggable ? 'canvas-editable' : ''} ${
+                  liveCanvas ? 'canvas-dragging' : ''
+                }`}
                 style={{
                   filter: previewFilter(clip),
-                  transform: previewTransform(clip, frameRatio),
+                  transform: transformClip ? previewTransform(transformClip, frameRatio) : undefined,
                 }}
                 crossOrigin="anonymous"
                 src={assetUrl(asset.path)}
                 preload="auto"
                 playsInline
+                title={
+                  canvasDraggable
+                    ? 'Arrastra para mover el video en el lienzo · doble clic para centrarlo'
+                    : undefined
+                }
                 onLoadedMetadata={handleLoadedMetadata}
                 onTimeUpdate={handleTimeUpdate}
-                onClick={onTogglePlay}
+                onClick={() => {
+                  if (suppressCanvasClickRef.current) {
+                    suppressCanvasClickRef.current = false;
+                    return;
+                  }
+                  onTogglePlay();
+                }}
+                onPointerDown={(event) => {
+                  if (!canvasDraggable || event.button !== 0) return;
+                  const rect = stageRef.current
+                    ?.querySelector('.preview-frame')
+                    ?.getBoundingClientRect();
+                  if (!rect || rect.width <= 0 || rect.height <= 0) return;
+                  canvasDragRef.current = {
+                    clipId: clip.id,
+                    pointerId: event.pointerId,
+                    startX: event.clientX,
+                    startY: event.clientY,
+                    baseX: clamp(Number.isFinite(clip.canvas_x) ? clip.canvas_x : 0, -100, 100),
+                    baseY: clamp(Number.isFinite(clip.canvas_y) ? clip.canvas_y : 0, -100, 100),
+                    lastX: clamp(Number.isFinite(clip.canvas_x) ? clip.canvas_x : 0, -100, 100),
+                    lastY: clamp(Number.isFinite(clip.canvas_y) ? clip.canvas_y : 0, -100, 100),
+                    moved: false,
+                  };
+                  suppressCanvasClickRef.current = false;
+                  try {
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                  } catch {
+                    // Sin captura de puntero: se sigue arrastrando por eventos del elemento.
+                  }
+                }}
+                onPointerMove={(event) => {
+                  const drag = canvasDragRef.current;
+                  if (!drag || drag.clipId !== clip.id) return;
+                  const rect = stageRef.current
+                    ?.querySelector('.preview-frame')
+                    ?.getBoundingClientRect();
+                  if (!rect || rect.width <= 0 || rect.height <= 0) return;
+                  const dx = event.clientX - drag.startX;
+                  const dy = event.clientY - drag.startY;
+                  if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+                  drag.moved = true;
+                  drag.lastX =
+                    Math.round(clamp(drag.baseX + (dx / rect.width) * 100, -100, 100) * 10) / 10;
+                  drag.lastY =
+                    Math.round(clamp(drag.baseY + (dy / rect.height) * 100, -100, 100) * 10) / 10;
+                  setCanvasDrag({ clipId: clip.id, x: drag.lastX, y: drag.lastY });
+                }}
+                onPointerUp={(event) => {
+                  const drag = canvasDragRef.current;
+                  if (!drag || drag.clipId !== clip.id) return;
+                  canvasDragRef.current = null;
+                  try {
+                    event.currentTarget.releasePointerCapture(drag.pointerId);
+                  } catch {
+                    // Ya liberado.
+                  }
+                  setCanvasDrag(null);
+                  if (drag.moved) {
+                    suppressCanvasClickRef.current = true;
+                    window.setTimeout(() => {
+                      suppressCanvasClickRef.current = false;
+                    }, 0);
+                    onPatchClip?.(drag.clipId, { canvas_x: drag.lastX, canvas_y: drag.lastY });
+                  }
+                }}
+                onPointerCancel={() => {
+                  const drag = canvasDragRef.current;
+                  if (!drag || drag.clipId !== clip.id) return;
+                  canvasDragRef.current = null;
+                  setCanvasDrag(null);
+                }}
+                onDoubleClick={(event) => {
+                  if (!canvasDraggable || !onPatchClip) return;
+                  event.stopPropagation();
+                  suppressCanvasClickRef.current = true;
+                  window.setTimeout(() => {
+                    suppressCanvasClickRef.current = false;
+                  }, 0);
+                  onPatchClip(clip.id, { canvas_x: 0, canvas_y: 0, canvas_scale: 1 });
+                }}
               />
               {isAudio && <div className="preview-audio-badge">Pista de audio</div>}
               {overlays

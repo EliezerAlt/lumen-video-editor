@@ -17,8 +17,10 @@ import {
   aspectDimensions,
   aspectOption,
   clamp,
+  clipCanvasScale,
   clipDuration,
   clipHasEffects,
+  clipIntensity,
   dbToVolume,
   formatTime,
   normalizeRotation,
@@ -28,16 +30,13 @@ import {
 } from '../utils';
 import { VOICE_EFFECTS, voiceEffectPreset } from '../voiceEffects';
 import {
-  IconCopy,
   IconFlipH,
   IconFlipV,
   IconRotateLeft,
   IconRotateRight,
-  IconScissors,
   IconSettings,
   IconSpeaker,
   IconSpeakerOff,
-  IconTrash,
 } from './Icons';
 
 interface PropertiesPanelProps {
@@ -49,10 +48,7 @@ interface PropertiesPanelProps {
   busy: boolean;
   /** Devuelve `true` si el backend aceptó el cambio. */
   onPatchClip: (clipId: string, patch: ClipPatch) => Promise<boolean>;
-  onDuplicate: () => void;
   onOpenExport: () => void;
-  onSplit: () => void;
-  onDelete: () => void;
 }
 
 type InspectorTab = 'video' | 'audio' | 'speed' | 'adjust' | 'export';
@@ -121,10 +117,7 @@ export default function PropertiesPanel({
   trackKind,
   busy,
   onPatchClip,
-  onDuplicate,
   onOpenExport,
-  onSplit,
-  onDelete,
 }: PropertiesPanelProps) {
   const [tab, setTab] = useState<InspectorTab>('audio');
   const [audioSubTab, setAudioSubTab] = useState<'basic' | 'voice'>('basic');
@@ -139,6 +132,11 @@ export default function PropertiesPanel({
   const fadeKey = clip
     ? `${clip.id}:${clip.fade_in}:${clip.fade_out}:${clip.speed}:${clip.trim_end}`
     : 'none';
+  const canvasKey = clip
+    ? `${clip.id}:${clip.canvas_scale}:${clip.canvas_x}:${clip.canvas_y}`
+    : 'none';
+  const colorIntensityKey = clip ? `${clip.id}:${clip.color_intensity}` : 'none';
+  const voiceIntensityKey = clip ? `${clip.id}:${clip.voice_intensity}` : 'none';
 
   const [trim, setTrim, resetTrim] = useDraft(trimKey, {
     start: clip?.trim_start ?? 0,
@@ -179,6 +177,26 @@ export default function PropertiesPanel({
   );
   const [fadeIn, setFadeIn, resetFadeIn] = useDraft(fadeKey, clip?.fade_in ?? 0);
   const [fadeOut, setFadeOut, resetFadeOut] = useDraft(fadeKey, clip?.fade_out ?? 0);
+  const [canvasScale, setCanvasScale, resetCanvasScale] = useDraft(
+    canvasKey,
+    clip ? Math.round(clipCanvasScale(clip) * 100) : 100,
+  );
+  const [canvasX, setCanvasX, resetCanvasX] = useDraft(
+    canvasKey,
+    clip ? clamp(Number.isFinite(clip.canvas_x) ? clip.canvas_x : 0, -100, 100) : 0,
+  );
+  const [canvasY, setCanvasY, resetCanvasY] = useDraft(
+    canvasKey,
+    clip ? clamp(Number.isFinite(clip.canvas_y) ? clip.canvas_y : 0, -100, 100) : 0,
+  );
+  const [colorIntensity, setColorIntensity, resetColorIntensity] = useDraft(
+    colorIntensityKey,
+    clip ? Math.round(clipIntensity(clip.color_intensity) * 100) : 100,
+  );
+  const [voiceIntensity, setVoiceIntensity, resetVoiceIntensity] = useDraft(
+    voiceIntensityKey,
+    clip ? Math.round(clipIntensity(clip.voice_intensity) * 100) : 100,
+  );
 
   // ----- Commits -----
 
@@ -302,6 +320,51 @@ export default function PropertiesPanel({
     resetFadeOut();
   };
 
+  const commitCanvasScale = async (explicit?: number) => {
+    if (!clip) return;
+    const value = clamp(Math.round(explicit ?? canvasScale), 10, 300) / 100;
+    if (Math.abs(value - clipCanvasScale(clip)) > 1e-4) {
+      await onPatchClip(clip.id, { canvas_scale: value });
+    }
+    resetCanvasScale();
+  };
+
+  const commitCanvasX = async (explicit?: number) => {
+    if (!clip) return;
+    const value = clamp(Math.round((explicit ?? canvasX) * 10) / 10, -100, 100);
+    if (Math.abs(value - (Number.isFinite(clip.canvas_x) ? clip.canvas_x : 0)) > 1e-4) {
+      await onPatchClip(clip.id, { canvas_x: value });
+    }
+    resetCanvasX();
+  };
+
+  const commitCanvasY = async (explicit?: number) => {
+    if (!clip) return;
+    const value = clamp(Math.round((explicit ?? canvasY) * 10) / 10, -100, 100);
+    if (Math.abs(value - (Number.isFinite(clip.canvas_y) ? clip.canvas_y : 0)) > 1e-4) {
+      await onPatchClip(clip.id, { canvas_y: value });
+    }
+    resetCanvasY();
+  };
+
+  const commitColorIntensity = async (explicit?: number) => {
+    if (!clip) return;
+    const value = clamp(Math.round(explicit ?? colorIntensity), 0, 100) / 100;
+    if (Math.abs(value - clipIntensity(clip.color_intensity)) > 1e-4) {
+      await onPatchClip(clip.id, { color_intensity: value });
+    }
+    resetColorIntensity();
+  };
+
+  const commitVoiceIntensity = async (explicit?: number) => {
+    if (!clip) return;
+    const value = clamp(Math.round(explicit ?? voiceIntensity), 0, 100) / 100;
+    if (Math.abs(value - clipIntensity(clip.voice_intensity)) > 1e-4) {
+      await onPatchClip(clip.id, { voice_intensity: value });
+    }
+    resetVoiceIntensity();
+  };
+
   // ----- Valores derivados -----
 
   const assetDuration = asset?.duration ?? 0;
@@ -314,11 +377,20 @@ export default function PropertiesPanel({
 
   const rotation = clip ? normalizeRotation(clip.rotation) : 0;
   const geometryAdjusted = Boolean(clip && (rotation !== 0 || clip.flip_h || clip.flip_v));
-  const colorAdjusted = Boolean(
+  const hasColorValues = Boolean(
     clip &&
       (Math.abs(clip.brightness) > 1e-9 ||
         Math.abs(clip.contrast - 1) > 1e-9 ||
         Math.abs(clip.saturation - 1) > 1e-9),
+  );
+  const colorAdjusted = Boolean(
+    clip && (hasColorValues || Math.abs(clipIntensity(clip.color_intensity) - 1) > 1e-4),
+  );
+  const canvasAdjusted = Boolean(
+    clip &&
+      (Math.abs(clipCanvasScale(clip) - 1) > 1e-4 ||
+        Math.abs(Number.isFinite(clip.canvas_x) ? clip.canvas_x : 0) > 1e-4 ||
+        Math.abs(Number.isFinite(clip.canvas_y) ? clip.canvas_y : 0) > 1e-4),
   );
   const audioAdjusted = Boolean(
     clip &&
@@ -326,7 +398,8 @@ export default function PropertiesPanel({
         clip.fade_in > 1e-9 ||
         clip.fade_out > 1e-9 ||
         clip.muted ||
-        clip.voice_effect !== 'none'),
+        clip.voice_effect !== 'none' ||
+        Math.abs(clipIntensity(clip.voice_intensity) - 1) > 1e-4),
   );
   const activeVoice = voiceEffectPreset(clip?.voice_effect);
 
@@ -700,6 +773,131 @@ export default function PropertiesPanel({
                     </button>
                   </div>
                 </Section>
+
+                {trackKind === 'video' && asset.kind === 'video' && (
+                  <Section
+                    title="Lienzo"
+                    aside={
+                      <button
+                        type="button"
+                        className="link-btn"
+                        disabled={busy || !canvasAdjusted}
+                        onClick={() =>
+                          void onPatchClip(clip.id, {
+                            canvas_scale: 1,
+                            canvas_x: 0,
+                            canvas_y: 0,
+                          })
+                        }
+                      >
+                        Restablecer
+                      </button>
+                    }
+                  >
+                    <label className="field">
+                      <div className="field-head">
+                        <span>Escala</span>
+                        <output className="cap-value-box">{Math.round(canvasScale)}%</output>
+                      </div>
+                      <input
+                        type="range"
+                        min={10}
+                        max={300}
+                        step={1}
+                        value={clamp(canvasScale, 10, 300)}
+                        disabled={busy}
+                        onChange={(event) => setCanvasScale(Number(event.target.value))}
+                        onPointerUp={(event) =>
+                          void commitCanvasScale(Number(event.currentTarget.value))
+                        }
+                        onKeyUp={(event) => {
+                          setCanvasScale(Number(event.currentTarget.value));
+                          void commitCanvasScale(Number(event.currentTarget.value));
+                        }}
+                        aria-label="Escala del video en el lienzo"
+                      />
+                    </label>
+                    <label className="field">
+                      <div className="field-head">
+                        <span>Posición horizontal</span>
+                        <output className="cap-value-box">
+                          {canvasX > 0 ? '+' : ''}
+                          {Math.round(canvasX)}%
+                        </output>
+                      </div>
+                      <input
+                        type="range"
+                        min={-100}
+                        max={100}
+                        step={0.5}
+                        value={clamp(canvasX, -100, 100)}
+                        disabled={busy}
+                        onChange={(event) => setCanvasX(Number(event.target.value))}
+                        onPointerUp={(event) => void commitCanvasX(Number(event.currentTarget.value))}
+                        onKeyUp={(event) => {
+                          setCanvasX(Number(event.currentTarget.value));
+                          void commitCanvasX(Number(event.currentTarget.value));
+                        }}
+                        aria-label="Posición horizontal del video en el lienzo"
+                      />
+                    </label>
+                    <label className="field">
+                      <div className="field-head">
+                        <span>Posición vertical</span>
+                        <output className="cap-value-box">
+                          {canvasY > 0 ? '+' : ''}
+                          {Math.round(canvasY)}%
+                        </output>
+                      </div>
+                      <input
+                        type="range"
+                        min={-100}
+                        max={100}
+                        step={0.5}
+                        value={clamp(canvasY, -100, 100)}
+                        disabled={busy}
+                        onChange={(event) => setCanvasY(Number(event.target.value))}
+                        onPointerUp={(event) => void commitCanvasY(Number(event.currentTarget.value))}
+                        onKeyUp={(event) => {
+                          setCanvasY(Number(event.currentTarget.value));
+                          void commitCanvasY(Number(event.currentTarget.value));
+                        }}
+                        aria-label="Posición vertical del video en el lienzo"
+                      />
+                    </label>
+                    <div className="chip-row">
+                      {[
+                        { label: 'Centro', x: 0, y: 0 },
+                        { label: '←', x: -25, y: 0 },
+                        { label: '→', x: 25, y: 0 },
+                        { label: '↑', x: 0, y: -25 },
+                        { label: '↓', x: 0, y: 25 },
+                      ].map((spot) => (
+                        <button
+                          key={spot.label}
+                          type="button"
+                          className={`chip-btn ${
+                            Math.abs((Number.isFinite(clip.canvas_x) ? clip.canvas_x : 0) - spot.x) < 0.05 &&
+                            Math.abs((Number.isFinite(clip.canvas_y) ? clip.canvas_y : 0) - spot.y) < 0.05
+                              ? 'active'
+                              : ''
+                          }`}
+                          disabled={busy}
+                          onClick={() =>
+                            void onPatchClip(clip.id, { canvas_x: spot.x, canvas_y: spot.y })
+                          }
+                          title={`Mover a ${spot.label} (${spot.x}% / ${spot.y}%)`}
+                        >
+                          {spot.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="field-note">
+                      También puedes arrastrar el video directamente en la vista previa; doble clic
+                      lo centra y restablece la escala.
+                    </p>
+                  </Section>
+                )}
               </>
             )}
 
@@ -747,6 +945,7 @@ export default function PropertiesPanel({
                                 fade_in: 0,
                                 fade_out: 0,
                                 voice_effect: 'none',
+                                voice_intensity: 1,
                               })
                             }
                           >
@@ -879,6 +1078,29 @@ export default function PropertiesPanel({
                         );
                       })}
                     </div>
+                    <label className="field">
+                      <div className="field-head">
+                        <span>Intensidad del efecto</span>
+                        <output className="cap-value-box">{Math.round(voiceIntensity)}%</output>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={clamp(voiceIntensity, 0, 100)}
+                        disabled={busy || !asset.has_audio || clip.voice_effect === 'none'}
+                        onChange={(event) => setVoiceIntensity(Number(event.target.value))}
+                        onPointerUp={(event) =>
+                          void commitVoiceIntensity(Number(event.currentTarget.value))
+                        }
+                        onKeyUp={(event) => {
+                          setVoiceIntensity(Number(event.currentTarget.value));
+                          void commitVoiceIntensity(Number(event.currentTarget.value));
+                        }}
+                        aria-label="Intensidad del modificador de voz"
+                      />
+                    </label>
                     {!asset.has_audio && (
                       <p className="field-note">Este recurso no tiene pista de audio.</p>
                     )}
@@ -940,13 +1162,41 @@ export default function PropertiesPanel({
                     className="link-btn"
                     disabled={busy || !colorAdjusted}
                     onClick={() =>
-                      void onPatchClip(clip.id, { brightness: 0, contrast: 1, saturation: 1 })
+                      void onPatchClip(clip.id, {
+                        brightness: 0,
+                        contrast: 1,
+                        saturation: 1,
+                        color_intensity: 1,
+                      })
                     }
                   >
                     Restablecer
                   </button>
                 }
               >
+                <label className="field">
+                  <div className="field-head">
+                    <span>Intensidad del efecto</span>
+                    <output className="cap-value-box">{Math.round(colorIntensity)}%</output>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={clamp(colorIntensity, 0, 100)}
+                    disabled={busy || !hasColorValues}
+                    onChange={(event) => setColorIntensity(Number(event.target.value))}
+                    onPointerUp={(event) =>
+                      void commitColorIntensity(Number(event.currentTarget.value))
+                    }
+                    onKeyUp={(event) => {
+                      setColorIntensity(Number(event.currentTarget.value));
+                      void commitColorIntensity(Number(event.currentTarget.value));
+                    }}
+                    aria-label="Intensidad del ajuste de color"
+                  />
+                </label>
                 <label className="field">
                   <div className="field-head">
                     <span>Brillo</span>
@@ -1004,35 +1254,6 @@ export default function PropertiesPanel({
               </Section>
             )}
 
-            <div className="prop-actions">
-              <button
-                className="btn btn-secondary"
-                disabled={busy}
-                onClick={onSplit}
-                title="Dividir en el cabezal (S)"
-              >
-                <IconScissors size={15} />
-                Dividir
-              </button>
-              <button
-                className="btn btn-secondary"
-                disabled={busy}
-                onClick={onDuplicate}
-                title="Duplicar clip"
-              >
-                <IconCopy size={15} />
-                Duplicar
-              </button>
-              <button
-                className="btn btn-danger-ghost"
-                disabled={busy}
-                onClick={onDelete}
-                title="Eliminar clip (Supr)"
-              >
-                <IconTrash size={15} />
-                Eliminar
-              </button>
-            </div>
           </>
         )}
       </div>

@@ -383,13 +383,15 @@ export default function Timeline({
     <section className="timeline">
       <div className="timeline-toolbar">
         <button
-          className="icon-btn"
+          type="button"
+          className="btn btn-secondary btn-sm"
           onClick={onSplit}
           disabled={exporting || !selectedClipId}
           title="Dividir en el cabezal (S)"
           aria-label="Dividir clip"
         >
-          <IconSplit size={15} />
+          <IconSplit size={14} />
+          <span>Dividir</span>
         </button>
         <button
           className="icon-btn"
@@ -428,22 +430,26 @@ export default function Timeline({
           </svg>
         </button>
         <button
-          className="icon-btn"
+          type="button"
+          className="btn btn-secondary btn-sm"
           onClick={onDuplicate}
           disabled={exporting || !selectedClipId}
           title="Duplicar clip"
           aria-label="Duplicar clip"
         >
-          <IconCopy size={15} />
+          <IconCopy size={14} />
+          <span>Duplicar</span>
         </button>
         <button
-          className="icon-btn danger"
+          type="button"
+          className="btn btn-danger-ghost btn-sm"
           onClick={onDelete}
           disabled={exporting || !selectedClipId}
           title="Eliminar clip (Supr)"
           aria-label="Eliminar clip"
         >
-          <IconTrash size={15} />
+          <IconTrash size={14} />
+          <span>Eliminar</span>
         </button>
 
         <div className="toolbar-sep" />

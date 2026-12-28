@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::error::{AppError, Result};
 use crate::models::{
     Clip, MediaAsset, MediaKind, OutputFormat, TrackKind, VideoCodec, VoiceEffect,
-    MAX_OVERLAY_SCALE, MAX_SPEED, MAX_VOLUME, MIN_OVERLAY_SCALE, MIN_SPEED,
+    MAX_CANVAS_OFFSET, MAX_OVERLAY_SCALE, MAX_SPEED, MAX_VOLUME, MIN_OVERLAY_SCALE, MIN_SPEED,
 };
 
 use super::{
@@ -414,19 +414,13 @@ struct ExportJob {
     has_audio: bool,
 }
 
-/// Cadena de filtros de video del clip:
+/// Prefijo común de filtros de video de un clip (hasta el encaje al cuadro):
 ///
 /// 1. Velocidad (`setpts`).
 /// 2. Geometría: rotación (90°/180°/270°) y espejos.
-/// 3. fps de salida, escala proporcional y relleno negro (`pad`) a la relación elegida.
-/// 4. Color (`eq`) solo si hay ajustes distintos del original.
-/// 5. Fundidos a negro (`fade`) en segundos del timeline.
-/// 6. Formato `yuv420p` para máxima compatibilidad.
-fn build_video_filter(clip: &Clip, spec: &RenderSpec) -> String {
+/// 3. fps de salida y escala proporcional que encaja el video en el cuadro.
+fn push_clip_base_filters(filters: &mut Vec<String>, clip: &Clip, spec: &RenderSpec) {
     let speed = clip.safe_speed();
-    let timeline_duration = clip.timeline_duration();
-    let mut filters: Vec<String> = Vec::new();
-
     filters.push(format!("setpts=(PTS-STARTPTS)/{speed:.6}"));
 
     // Rotación en sentido horario: transpose=1 gira 90° horario; 270° = 90° antihorario.
@@ -452,19 +446,22 @@ fn build_video_filter(clip: &Clip, spec: &RenderSpec) -> String {
         w = spec.width,
         h = spec.height
     ));
-    filters.push(format!(
-        "pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black",
-        w = spec.width,
-        h = spec.height
-    ));
-    filters.push("setsar=1".to_string());
+}
 
+/// Color efectivo del clip (`eq`) con su `color_intensity` aplicado solo al
+/// contenido, antes de añadir barras negras o superponerlo al lienzo.
+fn push_clip_color_filter(filters: &mut Vec<String>, clip: &Clip) {
     if clip.has_color_adjustments() {
+        let (brightness, contrast, saturation) = clip.effective_color();
         filters.push(format!(
-            "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
-            clip.brightness, clip.contrast, clip.saturation
+            "eq=brightness={brightness:.3}:contrast={contrast:.3}:saturation={saturation:.3}"
         ));
     }
+}
+
+/// Fundidos a negro (`fade`) en segundos del timeline y formato de salida `yuv420p`.
+fn push_clip_fade_format_filters(filters: &mut Vec<String>, clip: &Clip) {
+    let timeline_duration = clip.timeline_duration();
     if clip.fade_in > 1e-9 {
         filters.push(format!("fade=t=in:st=0:d={:.3}", clip.fade_in));
     }
@@ -473,8 +470,75 @@ fn build_video_filter(clip: &Clip, spec: &RenderSpec) -> String {
         filters.push(format!("fade=t=out:st={start:.3}:d={:.3}", clip.fade_out));
     }
     filters.push("format=yuv420p".to_string());
+}
 
+/// Cadena de filtros de video del clip (sin transformación de lienzo):
+///
+/// 1. Velocidad (`setpts`).
+/// 2. Geometría: rotación (90°/180°/270°) y espejos.
+/// 3. fps de salida y escala proporcional al contenido.
+/// 4. Color (`eq`, escalado por `color_intensity`) solo si hay ajustes distintos del original.
+/// 5. Relleno negro (`pad`) a la relación elegida (las barras no se ven afectadas por el color).
+/// 6. Fundidos a negro (`fade`) en segundos del timeline y formato `yuv420p`.
+fn build_video_filter(clip: &Clip, spec: &RenderSpec) -> String {
+    let mut filters: Vec<String> = Vec::new();
+    push_clip_base_filters(&mut filters, clip, spec);
+    push_clip_color_filter(&mut filters, clip);
+    filters.push(format!(
+        "pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black",
+        w = spec.width,
+        h = spec.height
+    ));
+    filters.push("setsar=1".to_string());
+    push_clip_fade_format_filters(&mut filters, clip);
     filters.join(",")
+}
+
+/// Grafo `filter_complex` del clip principal: devuelve `[v]` a tamaño de salida.
+///
+/// Sin transformación de lienzo usa la cadena lineal de [`build_video_filter`].
+/// Con escala o posición personalizadas escala el video ya encajado, lo coloca
+/// sobre un fondo negro del tamaño de salida con `overlay` (equivalente al
+/// `translate`/`scale` de la vista previa) y aplica color y fundidos al cuadro.
+fn build_video_graph(clip: &Clip, spec: &RenderSpec) -> String {
+    if !clip.has_canvas_transform() {
+        return format!("[0:v:0]{}[v]", build_video_filter(clip, spec));
+    }
+
+    let scale = clip.safe_canvas_scale();
+    let offset_x =
+        clip.canvas_x.clamp(-MAX_CANVAS_OFFSET, MAX_CANVAS_OFFSET) / 100.0;
+    let offset_y =
+        clip.canvas_y.clamp(-MAX_CANVAS_OFFSET, MAX_CANVAS_OFFSET) / 100.0;
+    let timeline_duration = clip.timeline_duration().max(0.01);
+
+    let mut foreground: Vec<String> = Vec::new();
+    push_clip_base_filters(&mut foreground, clip, spec);
+    // Zoom del video ya encajado; el ancho se mantiene par por el formato yuv420p.
+    foreground.push(format!(
+        "scale=w='max(2,trunc(iw*{scale:.4}/2)*2)':h=-2:flags=lanczos"
+    ));
+    push_clip_color_filter(&mut foreground, clip);
+    foreground.push("setsar=1".to_string());
+
+    let mut tail: Vec<String> = Vec::new();
+    push_clip_fade_format_filters(&mut tail, clip);
+
+    format!(
+        "[0:v:0]{fg}[fg];\
+         color=c=black:s={w}x{h}:r={fps}:d={duration:.3}[bg];\
+         [bg][fg]overlay=x='(W-w)/2+W*({ox:.4})':y='(H-h)/2+H*({oy:.4})':\
+         eof_action=pass:shortest=1[comp];\
+         [comp]{tail}[v]",
+        fg = foreground.join(","),
+        w = spec.width,
+        h = spec.height,
+        fps = spec.fps,
+        duration = timeline_duration,
+        ox = offset_x,
+        oy = offset_y,
+        tail = tail.join(","),
+    )
 }
 
 /// Ancho en píxeles (par) de una superposición según su escala porcentual.
@@ -518,9 +582,9 @@ fn build_overlay_video_filter(clip: &Clip, spec: &RenderSpec) -> String {
     filters.push("setsar=1".to_string());
 
     if clip.has_color_adjustments() {
+        let (brightness, contrast, saturation) = clip.effective_color();
         filters.push(format!(
-            "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
-            clip.brightness, clip.contrast, clip.saturation
+            "eq=brightness={brightness:.3}:contrast={contrast:.3}:saturation={saturation:.3}"
         ));
     }
     if clip.fade_in > 1e-9 {
@@ -567,33 +631,86 @@ fn atempo_chain(speed: f64) -> Vec<String> {
 
 /// Filtros FFmpeg del modificador de voz del clip (`None` no añade nada).
 ///
-/// Los mismos efectos se reproducen en la vista previa con Web Audio
+/// `intensity` (`0.0..=1.0`) escala la profundidad del efecto: con 0 no se
+/// añade filtro (voz original) y con 1 se aplica el efecto completo. Los
+/// mismos efectos se reproducen en la vista previa con Web Audio
 /// (`src/voiceEffects.ts`), así que ambos caminos deben sonar parecidos.
-fn build_voice_filter(effect: VoiceEffect) -> Option<&'static str> {
-    match effect {
-        VoiceEffect::None => None,
+fn build_voice_filter(effect: VoiceEffect, intensity: f64) -> Option<String> {
+    let k = if intensity.is_finite() {
+        intensity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if effect == VoiceEffect::None || k <= 1e-4 {
+        return None;
+    }
+    let chain = match effect {
+        VoiceEffect::None => return None,
         // Refuerzo de graves y agudos apagados.
-        VoiceEffect::Grave => Some("bass=g=7:f=110,treble=g=-3:f=3200,lowpass=f=9000"),
+        VoiceEffect::Grave => format!(
+            "bass=g={:.2}:f=110,treble=g={:.2}:f=3200,lowpass=f={:.0}",
+            7.0 * k,
+            -3.0 * k,
+            20000.0 - 11000.0 * k
+        ),
         // Agudos brillantes y graves recortados.
-        VoiceEffect::Aguda => Some("highpass=f=180,bass=g=-3:f=120,treble=g=6:f=2800"),
+        VoiceEffect::Aguda => format!(
+            "highpass=f={:.0},bass=g={:.2}:f=120,treble=g={:.2}:f=2800",
+            20.0 + 160.0 * k,
+            -3.0 * k,
+            6.0 * k
+        ),
         // Banda telefónica clásica.
-        VoiceEffect::Telefono => Some("highpass=f=300,lowpass=f=3400"),
+        VoiceEffect::Telefono => format!(
+            "highpass=f={:.0},lowpass=f={:.0}",
+            20.0 + 280.0 * k,
+            20000.0 - 16600.0 * k
+        ),
         // Radio: banda estrecha, saturación suave, compresión y refuerzo.
-        VoiceEffect::Radio => Some(
-            "highpass=f=450,lowpass=f=3000,\
-             asoftclip=type=tanh:threshold=0.6,\
-             acompressor=threshold=-18dB:ratio=4:attack=5:release=80:makeup=2,\
-             volume=1.2",
+        VoiceEffect::Radio => format!(
+            "highpass=f={:.0},lowpass=f={:.0},\
+             asoftclip=type=tanh:threshold={:.2},\
+             acompressor=threshold=-18dB:ratio={:.2}:attack=5:release=80:makeup={:.2},\
+             volume={:.2}",
+            20.0 + 430.0 * k,
+            20000.0 - 17000.0 * k,
+            1.0 - 0.4 * k,
+            1.0 + 3.0 * k,
+            1.0 + 1.0 * k,
+            1.0 + 0.2 * k
         ),
         // Eco con dos repeticiones.
-        VoiceEffect::Eco => Some("aecho=0.8:0.85:250|500:0.35|0.18"),
+        VoiceEffect::Eco => format!(
+            "aecho={:.3}:{:.3}:250|500:{:.3}|{:.3}",
+            1.0 - 0.2 * k,
+            0.85 * k,
+            0.35 * k,
+            0.18 * k
+        ),
         // Cueva: tres reflejos y agudos apagados.
-        VoiceEffect::Cueva => Some("aecho=0.8:0.9:120|240|360:0.45|0.3|0.15,lowpass=f=3500"),
+        VoiceEffect::Cueva => format!(
+            "aecho={:.3}:{:.3}:120|240|360:{:.3}|{:.3}|{:.3},lowpass=f={:.0}",
+            1.0 - 0.2 * k,
+            0.9 * k,
+            0.45 * k,
+            0.3 * k,
+            0.15 * k,
+            20000.0 - 16500.0 * k
+        ),
         // Coro: dos voces ligeramente moduladas.
-        VoiceEffect::Coro => Some("chorus=0.7:0.9:55|70:0.4|0.32:0.25|0.4:2|1.8"),
+        VoiceEffect::Coro => format!(
+            "chorus={:.3}:{:.3}:55|70:{:.3}|{:.3}:0.25|0.4:{:.2}|{:.2}",
+            1.0 - 0.3 * k,
+            0.9 * k,
+            0.4 * k,
+            0.32 * k,
+            2.0 * k,
+            1.8 * k
+        ),
         // Robot: modulación de amplitud metálica.
-        VoiceEffect::Robot => Some("tremolo=f=30:d=0.9"),
-    }
+        VoiceEffect::Robot => format!("tremolo=f=30:d={:.3}", 0.9 * k),
+    };
+    Some(chain)
 }
 
 /// Cadena de filtros de audio del clip (para recursos que sí tienen audio).
@@ -603,8 +720,8 @@ fn build_audio_filter(clip: &Clip) -> String {
     filters.push(format!("aresample={AUDIO_RATE}"));
     filters.push("asetpts=PTS-STARTPTS".to_string());
     filters.extend(atempo_chain(clip.safe_speed()));
-    if let Some(voice) = build_voice_filter(clip.voice_effect) {
-        filters.push(voice.to_string());
+    if let Some(voice) = build_voice_filter(clip.voice_effect, clip.safe_voice_intensity()) {
+        filters.push(voice);
     }
     let gain = if clip.muted {
         0.0
@@ -1150,18 +1267,18 @@ impl FfmpegEngine {
                 message: message.clone(),
             });
 
-            let video_chain = build_video_filter(clip, spec);
+            let video_graph = build_video_graph(clip, spec);
             let graph = if !spec.include_audio {
                 // Sin pista de audio: todos los segmentos son solo video.
-                format!("[0:v:0]{video_chain}[v]")
+                video_graph
             } else if job.has_audio {
                 let audio_chain = build_audio_filter(clip);
-                format!("[0:v:0]{video_chain}[v];[0:a:0]{audio_chain}[a]")
+                format!("{video_graph};[0:a:0]{audio_chain}[a]")
             } else {
                 // Videos sin pista de audio: se sintetiza silencio para que todos
                 // los segmentos tengan exactamente la misma estructura.
                 let silence = build_silence_source(timeline_duration);
-                format!("[0:v:0]{video_chain}[v];{silence}[a]")
+                format!("{video_graph};{silence}[a]")
             };
 
             let mut command = build_command(&self.ffmpeg);
@@ -1737,6 +1854,11 @@ mod tests {
             overlay_x: 75.0,
             overlay_y: 75.0,
             overlay_scale: 30.0,
+            canvas_scale: 1.0,
+            canvas_x: 0.0,
+            canvas_y: 0.0,
+            color_intensity: 1.0,
+            voice_intensity: 1.0,
         }
     }
 
@@ -1863,14 +1985,14 @@ mod tests {
         assert!(!chain.contains("atrim="), "{chain}");
 
         let expected: [(VoiceEffect, &str); 8] = [
-            (VoiceEffect::Grave, "bass=g=7:f=110"),
-            (VoiceEffect::Aguda, "treble=g=6:f=2800"),
+            (VoiceEffect::Grave, "bass=g=7.00:f=110"),
+            (VoiceEffect::Aguda, "treble=g=6.00:f=2800"),
             (VoiceEffect::Telefono, "highpass=f=300,lowpass=f=3400"),
-            (VoiceEffect::Radio, "asoftclip=type=tanh"),
-            (VoiceEffect::Eco, "aecho=0.8:0.85:250|500"),
-            (VoiceEffect::Cueva, "aecho=0.8:0.9:120|240|360"),
-            (VoiceEffect::Coro, "chorus=0.7:0.9:55|70"),
-            (VoiceEffect::Robot, "tremolo=f=30:d=0.9"),
+            (VoiceEffect::Radio, "asoftclip=type=tanh:threshold=0.60"),
+            (VoiceEffect::Eco, "aecho=0.800:0.850:250|500:0.350|0.180"),
+            (VoiceEffect::Cueva, "aecho=0.800:0.900:120|240|360"),
+            (VoiceEffect::Coro, "chorus=0.700:0.900:55|70"),
+            (VoiceEffect::Robot, "tremolo=f=30:d=0.900"),
         ];
         for (effect, needle) in expected {
             let mut clip = plain_clip(1.0, 1.0, false);
@@ -1883,6 +2005,79 @@ mod tests {
                 "{effect:?} => {chain}"
             );
         }
+    }
+
+    #[test]
+    fn video_filter_applies_color_intensity() {
+        let mut clip = plain_clip(1.0, 1.0, false);
+        clip.brightness = 0.2;
+        clip.contrast = 1.5;
+        clip.saturation = 2.0;
+        clip.color_intensity = 0.5;
+        let filter = build_video_filter(&clip, &spec());
+        assert!(
+            filter.contains("eq=brightness=0.100:contrast=1.250:saturation=1.500"),
+            "{filter}"
+        );
+        // Intensidad 0: el color vuelve al original y no se añade `eq`.
+        clip.color_intensity = 0.0;
+        let neutral = build_video_filter(&clip, &spec());
+        assert!(!neutral.contains("eq="), "{neutral}");
+    }
+
+    #[test]
+    fn video_graph_composes_canvas_scale_and_position() {
+        let mut clip = plain_clip(1.0, 1.0, false);
+        // Sin transformación de lienzo el grafo es la cadena lineal con `pad`.
+        let plain = build_video_graph(&clip, &spec());
+        assert!(plain.starts_with("[0:v:0]"), "{plain}");
+        assert!(plain.ends_with("[v]"), "{plain}");
+        assert!(plain.contains("pad=1080:1920"), "{plain}");
+
+        // Con escala y desplazamiento se compone sobre fondo negro con `overlay`.
+        clip.canvas_scale = 0.8;
+        clip.canvas_x = 12.5;
+        clip.canvas_y = -25.0;
+        clip.brightness = 0.1;
+        let graph = build_video_graph(&clip, &spec());
+        assert!(graph.contains("color=c=black:s=1080x1920:r=30"), "{graph}");
+        assert!(graph.contains("trunc(iw*0.8000/2)*2"), "{graph}");
+        assert!(
+            graph.contains("overlay=x='(W-w)/2+W*(0.1250)':y='(H-h)/2+H*(-0.2500)'"),
+            "{graph}"
+        );
+        // El color se aplica solo al video (antes de superponerlo sobre el negro).
+        let eq_pos = graph.find("eq=brightness=0.100:contrast=1.000:saturation=1.000").expect("eq presente");
+        let fg_end = graph.find("[fg]").expect("etiqueta fg");
+        assert!(eq_pos < fg_end, "{graph}");
+        assert!(graph.ends_with("format=yuv420p[v]"), "{graph}");
+        assert!(!graph.contains("pad="), "{graph}");
+    }
+
+    #[test]
+    fn voice_filter_scales_with_intensity_and_disables_at_zero() {
+        let mut clip = plain_clip(1.0, 1.0, false);
+        clip.voice_effect = VoiceEffect::Grave;
+        clip.voice_intensity = 0.5;
+        let chain = build_audio_filter(&clip);
+        assert!(chain.contains("bass=g=3.50:f=110"), "{chain}");
+        assert!(chain.contains("treble=g=-1.50:f=3200"), "{chain}");
+        assert!(chain.contains("lowpass=f=14500"), "{chain}");
+
+        // A intensidad 0 no se añade filtro de voz ni recorte de cola.
+        clip.voice_intensity = 0.0;
+        let plain = build_audio_filter(&clip);
+        assert!(!plain.contains("bass="), "{plain}");
+        assert!(!plain.contains("atrim="), "{plain}");
+
+        // Eco al 50 %: menos repeticiones y más voz seca.
+        clip.voice_effect = VoiceEffect::Eco;
+        clip.voice_intensity = 0.5;
+        let echo = build_audio_filter(&clip);
+        assert!(
+            echo.contains("aecho=0.900:0.425:250|500:0.175|0.090"),
+            "{echo}"
+        );
     }
 
     #[test]
@@ -2049,6 +2244,11 @@ mod tests {
             saturation: Some(1.2),
             fade_in: Some(0.2),
             fade_out: Some(0.2),
+            canvas_scale: Some(0.85),
+            canvas_x: Some(10.0),
+            canvas_y: Some(-5.0),
+            color_intensity: Some(0.8),
+            voice_intensity: Some(0.75),
             ..Default::default()
         };
         project

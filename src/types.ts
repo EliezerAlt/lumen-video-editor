@@ -73,6 +73,16 @@ export interface Clip {
   overlay_y: number;
   /** Ancho de la superposición en porcentaje del cuadro (`5..=100`). */
   overlay_scale: number;
+  /** Escala del video dentro del lienzo (`0.1..=3`, 1 = encaje original). */
+  canvas_scale: number;
+  /** Desplazamiento horizontal en % del ancho del cuadro (`-100..=100`). */
+  canvas_x: number;
+  /** Desplazamiento vertical en % del alto del cuadro (`-100..=100`). */
+  canvas_y: number;
+  /** Intensidad del ajuste de color (`0..=1`, 1 = efecto completo). */
+  color_intensity: number;
+  /** Intensidad del modificador de voz (`0..=1`, 1 = efecto completo). */
+  voice_intensity: number;
 }
 
 /** Clip y recurso de una superposición activa, para dibujarla en la vista previa. */
@@ -137,6 +147,11 @@ export interface ClipPatch {
   overlay_x?: number;
   overlay_y?: number;
   overlay_scale?: number;
+  canvas_scale?: number;
+  canvas_x?: number;
+  canvas_y?: number;
+  color_intensity?: number;
+  voice_intensity?: number;
 }
 
 /** Cambios parciales de los ajustes de exportación. */

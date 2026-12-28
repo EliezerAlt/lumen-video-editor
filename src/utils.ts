@@ -139,18 +139,38 @@ export function aspectDimensions(aspect: AspectRatio): [number, number] {
   return [option.width, option.height];
 }
 
+/** Escala de lienzo saneada (`0.1..=3`, 1 = encaje original). */
+export function clipCanvasScale(clip: Clip): number {
+  const value = Number.isFinite(clip.canvas_scale) ? clip.canvas_scale : 1;
+  return clamp(value, 0.1, 3);
+}
+
+/** Intensidad saneada de un efecto configurable (`0..=1`). */
+export function clipIntensity(value: number | undefined): number {
+  return clamp(Number.isFinite(value) ? (value as number) : 1, 0, 1);
+}
+
 /**
- * Transformación CSS de la vista previa: rotación (reloj) y espejos.
- * El `<video>` usa `object-fit: contain`, así que al rotar 90°/270° el contenido
- * ya cabe dentro del marco sin recortarse.
+ * Transformación CSS de la vista previa: posición y escala en el lienzo,
+ * rotación (reloj) y espejos.
+ * El `<video>` usa `object-fit: contain` y ocupa todo el marco, así que el
+ * `translate` en porcentaje se mide respecto al cuadro (igual que `canvas_x` /
+ * `canvas_y` en la exportación) y la escala se aplica tras rotar y encajar.
  */
 export function previewTransform(clip: Clip, frameRatio: number): string {
   const rotation = normalizeRotation(clip.rotation);
-  const parts = [`rotate(${rotation}deg)`];
+  const parts: string[] = [];
+  const offsetX = Number.isFinite(clip.canvas_x) ? clamp(clip.canvas_x, -100, 100) : 0;
+  const offsetY = Number.isFinite(clip.canvas_y) ? clamp(clip.canvas_y, -100, 100) : 0;
+  if (Math.abs(offsetX) > 1e-4 || Math.abs(offsetY) > 1e-4) {
+    parts.push(`translate(${offsetX.toFixed(2)}%, ${offsetY.toFixed(2)}%)`);
+  }
+  parts.push(`rotate(${rotation}deg)`);
   // Al girar 90°/270° el recuadro del video también gira: se reduce para que
   // siga cabiendo entero dentro del marco (sin recortes).
-  let scale = rotation % 180 === 0 ? 1 : Math.min(frameRatio, 1 / frameRatio);
-  if (!Number.isFinite(scale) || scale <= 0) scale = 1;
+  let fit = rotation % 180 === 0 ? 1 : Math.min(frameRatio, 1 / frameRatio);
+  if (!Number.isFinite(fit) || fit <= 0) fit = 1;
+  const scale = fit * clipCanvasScale(clip);
   const flipX = clip.flip_h ? -1 : 1;
   const flipY = clip.flip_v ? -1 : 1;
   const sx = scale * flipX;
@@ -163,9 +183,13 @@ export function previewTransform(clip: Clip, frameRatio: number): string {
 
 /** Filtro CSS equivalente a los ajustes de color del clip para la vista previa. */
 export function previewFilter(clip: Clip): string {
-  const brightness = Math.max(0, 1 + (Number.isFinite(clip.brightness) ? clip.brightness : 0));
-  const contrast = Math.max(0, Number.isFinite(clip.contrast) ? clip.contrast : 1);
-  const saturate = Math.max(0, Number.isFinite(clip.saturation) ? clip.saturation : 1);
+  const k = clipIntensity(clip.color_intensity);
+  const rawBrightness = Number.isFinite(clip.brightness) ? clip.brightness : 0;
+  const rawContrast = Number.isFinite(clip.contrast) ? clip.contrast : 1;
+  const rawSaturation = Number.isFinite(clip.saturation) ? clip.saturation : 1;
+  const brightness = Math.max(0, 1 + rawBrightness * k);
+  const contrast = Math.max(0, 1 + (rawContrast - 1) * k);
+  const saturate = Math.max(0, 1 + (rawSaturation - 1) * k);
   if (Math.abs(brightness - 1) < 1e-6 && Math.abs(contrast - 1) < 1e-6 && Math.abs(saturate - 1) < 1e-6) {
     return 'none';
   }
@@ -186,18 +210,27 @@ export function fadeOverlayOpacity(clip: Clip, timelineTime: number): number {
   return clamp(opacity, 0, 1);
 }
 
-/** `true` si el clip tiene algún efecto visual o de fundido distinto del original. */
+/** `true` si el clip tiene algún efecto visual, de lienzo, fundido o voz activo. */
 export function clipHasEffects(clip: Clip): boolean {
+  const colorActive =
+    clipIntensity(clip.color_intensity) > 1e-9 &&
+    (Math.abs(clip.brightness) > 1e-9 ||
+      Math.abs(clip.contrast - 1) > 1e-9 ||
+      Math.abs(clip.saturation - 1) > 1e-9);
+  const canvasActive =
+    Math.abs(clipCanvasScale(clip) - 1) > 1e-6 ||
+    (Number.isFinite(clip.canvas_x) && Math.abs(clip.canvas_x) > 1e-6) ||
+    (Number.isFinite(clip.canvas_y) && Math.abs(clip.canvas_y) > 1e-6);
+  const voiceActive = clip.voice_effect !== 'none' && clipIntensity(clip.voice_intensity) > 1e-9;
   return (
     normalizeRotation(clip.rotation) !== 0 ||
     clip.flip_h ||
     clip.flip_v ||
-    Math.abs(clip.brightness) > 1e-9 ||
-    Math.abs(clip.contrast - 1) > 1e-9 ||
-    Math.abs(clip.saturation - 1) > 1e-9 ||
+    colorActive ||
+    canvasActive ||
     clip.fade_in > 1e-9 ||
     clip.fade_out > 1e-9 ||
-    clip.voice_effect !== 'none'
+    voiceActive
   );
 }
 
